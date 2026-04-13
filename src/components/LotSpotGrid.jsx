@@ -5,8 +5,6 @@ export function LotSpotGrid({
   spots,
   selectedSpotId,
   onSelectSpot,
-  activeReservation,
-  globalReservation,
   isAdmin = false,
   onOpenOverride,
 }) {
@@ -23,8 +21,11 @@ export function LotSpotGrid({
         {spots.map((spot) => {
           const selected = selectedSpotId === spot.id;
           const hasOtherReservation =
-            activeReservation && activeReservation.spotId !== spot.id && spot.status === "available";
-          const isBlocked = spot.status === "occupied" || spot.status === "pending" || spot.status === "unavailable";
+            spot.isReservedForAnotherUser || false;
+          const isBlocked =
+            spot.status === "occupied" ||
+            spot.status === "pending" ||
+            spot.status === "unavailable";
           const occupantLine = spot.occupant
             ? spot.occupant.vehiclePlate
               ? `${spot.occupant.name} - ${spot.occupant.vehiclePlate}`
@@ -39,11 +40,13 @@ export function LotSpotGrid({
                   ? "Manual override"
                   : spot.occupant?.source ?? "";
           const helperText =
-            spot.status === "reserved"
-              ? activeReservation?.spotId === spot.id
+            spot.isCurrentUserVehicle
+              ? "Your vehicle is here"
+              : spot.status === "reserved"
+              ? spot.isCurrentUserReservation
                 ? "Reserved by you"
-                : globalReservation?.spotId === spot.id
-                  ? `Reserved for ${globalReservation.userName}`
+                : spot.reservedByUserName
+                  ? `Reserved for ${spot.reservedByUserName}`
                   : "Reserved"
               : spot.status === "pending"
                 ? "Temporarily held"
@@ -62,10 +65,15 @@ export function LotSpotGrid({
               key={spot.id}
               className={cn(
                 "min-w-0 rounded-2xl border border-white p-3 ring-1 transition duration-200 hover:-translate-y-0.5 hover:shadow-md",
-                getSpotStatusTone(spot.status),
-                selected ? "ring-2 ring-brand-500" : "ring-transparent",
+                spot.isCurrentUserVehicle ? getSpotStatusTone("mine") : getSpotStatusTone(spot.status),
+                selected
+                  ? spot.isCurrentUserVehicle
+                    ? "ring-2 ring-emerald-600"
+                    : "ring-2 ring-brand-500"
+                  : "ring-transparent",
                 hasOtherReservation ? "opacity-90" : "",
                 isBlocked ? "shadow-inner" : "",
+                spot.isCurrentUserVehicle ? "shadow-[0_0_0_1px_rgba(16,185,129,0.25)]" : "",
               )}
             >
               <button
@@ -89,6 +97,11 @@ export function LotSpotGrid({
                     {spot.override ? (
                       <span className="rounded-full bg-white/85 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-brand-800">
                         Manual
+                      </span>
+                    ) : null}
+                    {spot.isCurrentUserVehicle ? (
+                      <span className="rounded-full bg-white/90 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-emerald-700">
+                        Your vehicle
                       </span>
                     ) : null}
                   </div>

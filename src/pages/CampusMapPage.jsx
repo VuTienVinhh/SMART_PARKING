@@ -72,9 +72,17 @@ export function CampusMapPage() {
             </div>
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-              <StatusBadge className="max-w-full" status={allowed ? selectedLot.status : "denied"}>
-                {allowed ? selectedLot.statusLabel : "Staff Only"}
-              </StatusBadge>
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge className="max-w-full" status={allowed ? selectedLot.status : "denied"}>
+                  {allowed ? selectedLot.statusLabel : "Staff Only"}
+                </StatusBadge>
+                {selectedLot.reservedSlots ? (
+                  <StatusBadge status="reserved">{selectedLot.reservedSlots} Reserved</StatusBadge>
+                ) : null}
+                {selectedLot.isCurrentUserLot ? (
+                  <StatusBadge status="parked">Your vehicle is here</StatusBadge>
+                ) : null}
+              </div>
               <span className="break-words text-xs font-semibold uppercase tracking-[0.2em] text-slate-400">
                 {selectedLot.accessLabel}
               </span>

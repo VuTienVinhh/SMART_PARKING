@@ -190,8 +190,9 @@ export function getSpotStatusTone(status) {
     available: "bg-emerald-500/15 text-emerald-700 ring-emerald-500/30",
     occupied: "bg-rose-500/15 text-rose-700 ring-rose-500/30",
     pending: "bg-amber-500/18 text-amber-700 ring-amber-500/30",
-    reserved: "bg-amber-500/20 text-amber-700 ring-amber-500/30",
+    reserved: "bg-yellow-300/35 text-yellow-900 ring-yellow-400/50",
     unavailable: "bg-slate-300/65 text-slate-700 ring-slate-400/60",
+    mine: "bg-emerald-500/22 text-emerald-900 ring-emerald-500/45",
   };
 
   return palette[status] ?? "bg-slate-200 text-slate-600 ring-slate-300";

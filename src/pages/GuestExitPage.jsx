@@ -96,7 +96,7 @@ export function GuestExitPage() {
         <div className="flex flex-wrap gap-3">
           {guestTickets[0] ? (
             <Button variant="secondary" onClick={() => handleLookup(guestTickets[0].serial)}>
-              Printed ticket scan
+              Scan printed ticket
             </Button>
           ) : null}
           {guestTickets[0] ? (

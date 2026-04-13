@@ -578,6 +578,14 @@ export function createInitialAppState() {
     status: "Active",
     printedAt: "2026-04-11T08:11:00+07:00",
     printCount: 1,
+    printableData: {
+      serial: "GT-240101",
+      vehiclePlate: mockGuests[0].vehiclePlate,
+      lotId: "p3",
+      spotId: guestSpot.id,
+      spotLabel: guestSpot.label,
+      issuedAt: "2026-04-11T08:10:00+07:00",
+    },
   });
 
   const faultSpot = spotsByLot.p3[1];
@@ -816,7 +824,7 @@ export function createInitialAppState() {
   };
 
   return {
-    activeReservation: null,
+    reservations: [],
     barrierStates,
     gateExceptions,
     guestPayments,

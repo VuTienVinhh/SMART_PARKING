@@ -27,11 +27,11 @@ export function ParkingLotDetailPage() {
     cancelReservation,
     clearSensorFault,
     flagSensorFault,
-    globalActiveReservation,
     getSpotsForLot,
     lastUpdated,
     overrideSpotStatus,
     parkingLotsById,
+    currentActiveSession,
     refreshLotSpots,
     reserveSpot,
   } = useAppData();
@@ -73,11 +73,10 @@ export function ParkingLotDetailPage() {
     : null;
   const canReserve = ["student", "staff"].includes(currentUser?.role);
   const selectedSpotReservedForCurrentUser =
-    selectedSpot?.status === "reserved" && activeReservation?.spotId === selectedSpot.id;
+    selectedSpot?.status === "reserved" && selectedSpot?.isCurrentUserReservation;
   const selectedSpotReservedForAnotherUser =
-    selectedSpot?.status === "reserved" &&
-    globalActiveReservation?.spotId === selectedSpot.id &&
-    activeReservation?.spotId !== selectedSpot.id;
+    selectedSpot?.status === "reserved" && selectedSpot?.isReservedForAnotherUser;
+  const isCurrentUserLot = currentActiveSession?.lotId === lotId;
 
   const selectedSummary = (() => {
     if (!selectedSpot) {
@@ -88,15 +87,17 @@ export function ParkingLotDetailPage() {
       return {
         description: selectedSpotReservedForCurrentUser
           ? `${selectedSpot.label} is reserved for your session.`
-          : globalActiveReservation?.spotId === selectedSpot.id
-            ? `${selectedSpot.label} is reserved for ${globalActiveReservation.userName}.`
+          : selectedSpot.reservedByUserName
+            ? `${selectedSpot.label} is reserved for ${selectedSpot.reservedByUserName}.`
             : `${selectedSpot.label} is reserved.`,
       };
     }
 
     if (selectedSpot.status === "occupied") {
       return {
-        description: selectedSpot.occupant
+        description: selectedSpot.isCurrentUserVehicle
+          ? `${selectedSpot.label} is your current parking spot.`
+          : selectedSpot.occupant
           ? `${selectedSpot.label} is occupied by ${selectedSpot.occupant.name}.`
           : `${selectedSpot.label} is occupied.`,
       };
@@ -217,7 +218,9 @@ export function ParkingLotDetailPage() {
       result.ok
         ? `Reservation confirmed for ${selectedSpot.label}.`
         : result.type === "blocked"
-          ? `${selectedSpot.label} is not available.`
+          ? result.reservation?.userName
+            ? `${selectedSpot.label} is already reserved by ${result.reservation.userName}.`
+            : `${selectedSpot.label} is not available.`
           : "Limit: 1 Active Reservation. Cancel the current reservation before selecting another spot.",
     );
   };
@@ -265,14 +268,17 @@ export function ParkingLotDetailPage() {
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="min-w-0">
                 <p className="text-xs uppercase tracking-[0.24em] text-white/60">Status</p>
-                <div className="mt-2 flex flex-wrap items-center gap-3">
-                  <StatusBadge status={lot.status}>{lot.statusLabel}</StatusBadge>
-                  <StatusBadge status={lot.sensorSummary.status}>
-                    {lot.sensorSummary.status}
-                  </StatusBadge>
-                </div>
+              <div className="mt-2 flex flex-wrap items-center gap-3">
+                <StatusBadge status={lot.status}>{lot.statusLabel}</StatusBadge>
+                <StatusBadge status={lot.sensorSummary.status}>
+                  {lot.sensorSummary.status}
+                </StatusBadge>
+                {isCurrentUserLot ? (
+                  <StatusBadge status="parked">Your vehicle is here</StatusBadge>
+                ) : null}
               </div>
-              <Radar className="h-6 w-6 text-sky-300" />
+            </div>
+            <Radar className="h-6 w-6 text-sky-300" />
             </div>
             <p className="mt-4 text-sm text-white/70">{flashMessage}</p>
             {(lot.pendingSlots || lot.unavailableSlots || lot.overrideCount) ? (
@@ -318,8 +324,6 @@ export function ParkingLotDetailPage() {
           spots={spots}
           selectedSpotId={selectedSpotId}
           onSelectSpot={(spot) => setSelectedSpotId(spot.id)}
-          activeReservation={activeReservation}
-          globalReservation={globalActiveReservation}
           isAdmin={isAdmin}
           onOpenOverride={openOverrideModal}
         />
@@ -384,8 +388,8 @@ export function ParkingLotDetailPage() {
                       </h4>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge status={selectedSpot.status}>
-                        {getSpotStatusLabel(selectedSpot.status)}
+                      <StatusBadge status={selectedSpot.isCurrentUserVehicle ? "parked" : selectedSpot.status}>
+                        {selectedSpot.isCurrentUserVehicle ? "Your vehicle" : getSpotStatusLabel(selectedSpot.status)}
                       </StatusBadge>
                       {selectedSpot.override ? (
                         <StatusBadge status="manual">Manual</StatusBadge>
@@ -528,8 +532,16 @@ export function ParkingLotDetailPage() {
                 ) : null}
 
                 {selectedSpot.status === "occupied" ? (
-                  <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
-                    This spot is occupied.
+                  <div
+                    className={`rounded-2xl p-4 text-sm ${
+                      selectedSpot.isCurrentUserVehicle
+                        ? "border border-emerald-200 bg-emerald-50 text-emerald-700"
+                        : "border border-rose-200 bg-rose-50 text-rose-700"
+                    }`}
+                  >
+                    {selectedSpot.isCurrentUserVehicle
+                      ? "Your vehicle is parked here."
+                      : "This spot is occupied."}
                   </div>
                 ) : null}
 
@@ -549,7 +561,7 @@ export function ParkingLotDetailPage() {
                   <>
                     <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-700">
                       Reserved by You - {activeReservation?.spotLabel} locked since{" "}
-                      {formatDateTime(activeReservation?.reservedAt)}
+                      {formatDateTime(activeReservation?.reservedAt ?? activeReservation?.createdAt)}
                     </div>
                     <Button
                       variant="secondary"
@@ -564,7 +576,7 @@ export function ParkingLotDetailPage() {
 
                 {selectedSpotReservedForAnotherUser ? (
                   <div className="rounded-2xl border border-slate-300 bg-slate-100 p-4 text-sm text-slate-700">
-                    Reserved for {globalActiveReservation?.userName}.
+                    Reserved for {selectedSpot.reservedByUserName}.
                   </div>
                 ) : null}
               </div>

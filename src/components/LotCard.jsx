@@ -17,11 +17,22 @@ function LotMetric({ label, value, tone = "text-slate-900" }) {
 
 export function LotCard({ lot, disabled }) {
   return (
-    <div className="surface-card flex h-full min-h-[322px] min-w-0 flex-col rounded-[28px] p-5 transition duration-200 hover:-translate-y-0.5 hover:shadow-xl">
+    <div
+      className={`surface-card flex h-full min-h-[322px] min-w-0 flex-col rounded-[28px] p-5 transition duration-200 hover:-translate-y-0.5 hover:shadow-xl ${
+        lot.isCurrentUserLot ? "ring-2 ring-emerald-300 shadow-[0_18px_50px_rgba(16,185,129,0.15)]" : ""
+      }`}
+    >
       <div className="flex items-start justify-between gap-3">
-        <p className="text-xs font-semibold uppercase tracking-[0.24em] text-brand-700">
-          {lot.entrance}
-        </p>
+        <div className="min-w-0">
+          <p className="text-xs font-semibold uppercase tracking-[0.24em] text-brand-700">
+            {lot.entrance}
+          </p>
+          {lot.isCurrentUserLot ? (
+            <p className="mt-2 text-xs font-semibold uppercase tracking-[0.16em] text-emerald-700">
+              Your vehicle is here
+            </p>
+          ) : null}
+        </div>
         <span className="shrink-0 rounded-[20px] bg-brand-50 p-3 text-brand-900">
           <ParkingCircle className="h-5 w-5" />
         </span>
@@ -43,9 +54,14 @@ export function LotCard({ lot, disabled }) {
       </div>
 
       <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-5">
-        <StatusBadge className="max-w-full shrink-0 whitespace-nowrap" status={disabled ? "denied" : lot.status}>
-          {disabled ? "Restricted" : lot.statusLabel}
-        </StatusBadge>
+        <div className="flex flex-wrap items-center gap-2">
+          <StatusBadge className="max-w-full shrink-0 whitespace-nowrap" status={disabled ? "denied" : lot.status}>
+            {disabled ? "Restricted" : lot.statusLabel}
+          </StatusBadge>
+          {lot.reservedSlots ? (
+            <StatusBadge status="reserved">{lot.reservedSlots} Reserved</StatusBadge>
+          ) : null}
+        </div>
         <Link
           className={`inline-flex min-h-[40px] min-w-[9rem] shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl px-4 py-2 text-center text-sm font-semibold leading-5 transition ${
             disabled

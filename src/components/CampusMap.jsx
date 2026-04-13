@@ -66,6 +66,16 @@ function ParkingBubble({ lotId, lot, isRestricted, onClose }) {
             </div>
             <div className="flex items-start gap-2">
               <div className="flex flex-wrap items-start justify-end gap-2">
+                {lot.isCurrentUserLot ? (
+                  <StatusBadge className="shrink-0" status="parked">
+                    Your vehicle
+                  </StatusBadge>
+                ) : null}
+                {lot.reservedSlots ? (
+                  <StatusBadge className="shrink-0" status="reserved">
+                    {lot.reservedSlots} Reserved
+                  </StatusBadge>
+                ) : null}
                 <StatusBadge className="shrink-0" status={isRestricted ? "denied" : lot.status}>
                   {isRestricted ? "Restricted" : lot.statusLabel}
                 </StatusBadge>
@@ -82,7 +92,7 @@ function ParkingBubble({ lotId, lot, isRestricted, onClose }) {
             </div>
           </div>
 
-          <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
+          <div className="mt-3 grid grid-cols-4 gap-2 text-xs">
             <div className="rounded-2xl bg-slate-50 p-2 text-center">
               <p className="text-slate-400">Occ</p>
               <p className="mt-1 text-sm font-semibold text-slate-900">{lot.occupiedSlots}</p>
@@ -90,6 +100,10 @@ function ParkingBubble({ lotId, lot, isRestricted, onClose }) {
             <div className="rounded-2xl bg-slate-50 p-2 text-center">
               <p className="text-slate-400">Avail</p>
               <p className="mt-1 text-sm font-semibold text-emerald-700">{lot.availableSlots}</p>
+            </div>
+            <div className="rounded-2xl bg-slate-50 p-2 text-center">
+              <p className="text-slate-400">Resv</p>
+              <p className="mt-1 text-sm font-semibold text-yellow-700">{lot.reservedSlots}</p>
             </div>
             <div className="rounded-2xl bg-slate-50 p-2 text-center">
               <p className="text-slate-400">Sensors</p>
@@ -202,6 +216,8 @@ export function CampusMap({
             <h3 className="mt-1 text-xl font-semibold text-slate-900">HCMUT Parking</h3>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
+            <StatusBadge status="parked">Your vehicle</StatusBadge>
+            <StatusBadge status="reserved">Reserved</StatusBadge>
             <StatusBadge status="available">Available</StatusBadge>
             <StatusBadge status="limited">Limited</StatusBadge>
             <StatusBadge status="full">Full</StatusBadge>
@@ -254,7 +270,11 @@ export function CampusMap({
                   const radiusY = zone.ellipse.ry * MAP_HEIGHT;
                   const tone = restricted
                     ? "#94a3b8"
-                    : lot.status === "limited"
+                    : lot.isCurrentUserLot
+                      ? "#10b981"
+                      : lot.reservedSlots > 0
+                        ? "#facc15"
+                        : lot.status === "limited"
                       ? "#f59e0b"
                       : lot.availableSlots === 0
                         ? "#ef4444"

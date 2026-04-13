@@ -6,7 +6,7 @@ const tones = {
   full: "bg-rose-100 text-rose-700 ring-rose-200",
   occupied: "bg-rose-100 text-rose-700 ring-rose-200",
   pending: "bg-amber-100 text-amber-700 ring-amber-200",
-  reserved: "bg-amber-100 text-amber-700 ring-amber-200",
+  reserved: "bg-yellow-100 text-yellow-800 ring-yellow-200",
   unavailable: "bg-slate-300 text-slate-700 ring-slate-400",
   online: "bg-emerald-100 text-emerald-700 ring-emerald-200",
   warning: "bg-amber-100 text-amber-700 ring-amber-200",
@@ -15,6 +15,7 @@ const tones = {
   denied: "bg-slate-200 text-slate-700 ring-slate-300",
   manual: "bg-sky-100 text-sky-700 ring-sky-200",
   fault: "bg-rose-100 text-rose-700 ring-rose-200",
+  parked: "bg-emerald-100 text-emerald-800 ring-emerald-200",
 };
 
 export function StatusBadge({ status, className, children }) {

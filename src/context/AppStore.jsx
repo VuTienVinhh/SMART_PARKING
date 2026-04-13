@@ -29,6 +29,24 @@ function cloneState(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function normalizeState(rawState) {
+  const baseState = rawState ? cloneState(rawState) : createInitialAppState();
+  const legacyReservation = baseState.activeReservation ?? null;
+  const nextReservations = Array.isArray(baseState.reservations)
+    ? baseState.reservations
+    : legacyReservation
+      ? [legacyReservation]
+      : [];
+
+  delete baseState.activeReservation;
+
+  return {
+    ...createInitialAppState(),
+    ...baseState,
+    reservations: nextReservations,
+  };
+}
+
 function createId(prefix) {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -180,6 +198,15 @@ function findSpot(state, lotId, spotId) {
   return state.spotsByLot[lotId]?.find((spot) => spot.id === spotId) ?? null;
 }
 
+function getReservationSortValue(reservation) {
+  return new Date(
+    reservation?.createdAt ??
+      reservation?.reservedAt ??
+      reservation?.timestamp ??
+      0,
+  ).getTime();
+}
+
 function getReservationStatus(reservation, now = new Date().toISOString()) {
   if (!reservation) {
     return null;
@@ -189,7 +216,9 @@ function getReservationStatus(reservation, now = new Date().toISOString()) {
     return reservation.status;
   }
 
-  if (reservation.expiresAt && new Date(reservation.expiresAt).getTime() < new Date(now).getTime()) {
+  const expiresAt = reservation.expiresAt ?? reservation.expirationAt ?? null;
+
+  if (expiresAt && new Date(expiresAt).getTime() < new Date(now).getTime()) {
     return "expired";
   }
 
@@ -203,16 +232,93 @@ function decorateReservation(reservation, now = new Date().toISOString()) {
 
   return {
     ...reservation,
+    createdAt: reservation.createdAt ?? reservation.reservedAt ?? now,
+    reservedAt: reservation.reservedAt ?? reservation.createdAt ?? now,
+    expirationAt: reservation.expirationAt ?? reservation.expiresAt ?? null,
+    expiresAt: reservation.expiresAt ?? reservation.expirationAt ?? null,
     effectiveStatus: getReservationStatus(reservation, now),
   };
 }
 
-function getReservationForUser(state, userId, now = new Date().toISOString()) {
-  if (!state.activeReservation || state.activeReservation.userId !== userId) {
+function getEffectiveReservationStatus(state, reservation, now = new Date().toISOString()) {
+  const baseStatus = getReservationStatus(reservation, now);
+
+  if (baseStatus !== "active") {
+    return baseStatus;
+  }
+
+  const sameSpotReservations = getReservations(state)
+    .filter((item) => item.spotId === reservation.spotId)
+    .sort(compareReservations);
+
+  const winner = sameSpotReservations.find(
+    (item) => getReservationStatus(item, now) === "active",
+  );
+
+  return winner && winner.id !== reservation.id ? "conflicted" : "active";
+}
+
+function decorateReservationWithState(state, reservation, now = new Date().toISOString()) {
+  const decorated = decorateReservation(reservation, now);
+
+  if (!decorated) {
     return null;
   }
 
-  return decorateReservation(state.activeReservation, now);
+  const effectiveStatus = getEffectiveReservationStatus(state, reservation, now);
+
+  return {
+    ...decorated,
+    effectiveStatus,
+    invalidReason:
+      effectiveStatus === "conflicted" && !decorated.invalidReason
+        ? "Spot already reserved by another user."
+        : decorated.invalidReason,
+  };
+}
+
+function compareReservations(left, right) {
+  const timeDelta = getReservationSortValue(left) - getReservationSortValue(right);
+
+  if (timeDelta !== 0) {
+    return timeDelta;
+  }
+
+  return String(left?.id ?? left?.userId ?? "").localeCompare(
+    String(right?.id ?? right?.userId ?? ""),
+  );
+}
+
+function getReservations(state) {
+  return Array.isArray(state?.reservations)
+    ? state.reservations
+    : state?.activeReservation
+      ? [state.activeReservation]
+      : [];
+}
+
+function getReservationsForSpot(state, spotId, now = new Date().toISOString()) {
+  return getReservations(state)
+    .filter((reservation) => reservation.spotId === spotId)
+    .map((reservation) => decorateReservationWithState(state, reservation, now))
+    .sort(compareReservations);
+}
+
+function getWinningReservationForSpot(state, spotId, now = new Date().toISOString()) {
+  return (
+    getReservationsForSpot(state, spotId, now).find(
+      (reservation) => reservation.effectiveStatus === "active",
+    ) ?? null
+  );
+}
+
+function getReservationForUser(state, userId, now = new Date().toISOString()) {
+  return (
+    getReservations(state)
+      .filter((reservation) => reservation.userId === userId)
+      .map((reservation) => decorateReservationWithState(state, reservation, now))
+      .sort((left, right) => compareReservations(right, left))[0] ?? null
+  );
 }
 
 function createReservationIssueTicket({
@@ -252,10 +358,10 @@ function createReservationIssueTicket({
   };
 }
 
-function getComputedSpotStatus(spot, activeReservation) {
+function getComputedSpotStatus(spot, reservation) {
   if (
-    activeReservation &&
-    activeReservation.spotId === spot.id &&
+    reservation &&
+    reservation.spotId === spot.id &&
     spot.status === "available"
   ) {
     return "reserved";
@@ -264,7 +370,7 @@ function getComputedSpotStatus(spot, activeReservation) {
   return spot.status;
 }
 
-function summarizeLot(lot, spots, activeReservation, lotOverride) {
+function summarizeLot(lot, spots, reservationMap, lotOverride, currentActiveSession) {
   const counts = {
     available: 0,
     occupied: 0,
@@ -277,7 +383,7 @@ function summarizeLot(lot, spots, activeReservation, lotOverride) {
   };
 
   spots.forEach((spot) => {
-    const status = getComputedSpotStatus(spot, activeReservation);
+    const status = getComputedSpotStatus(spot, reservationMap[spot.id] ?? null);
     counts[status] = (counts[status] ?? 0) + 1;
     counts.conflicts += spot.reviewLock ? 1 : 0;
     counts.faults += spot.sensorFault ? 1 : 0;
@@ -285,7 +391,7 @@ function summarizeLot(lot, spots, activeReservation, lotOverride) {
   });
 
   const availableSlots = counts.available;
-  const occupiedSlots = lot.totalSlots - availableSlots;
+  const occupiedSlots = counts.occupied;
   let status = availableSlots <= 0 ? "full" : availableSlots <= Math.max(2, Math.ceil(lot.totalSlots * 0.1)) ? "limited" : "available";
   let statusLabel = status === "full" ? "Full" : status === "limited" ? "Limited" : "Available";
 
@@ -307,6 +413,9 @@ function summarizeLot(lot, spots, activeReservation, lotOverride) {
     status,
     statusLabel,
     override: lotOverride ?? null,
+    isCurrentUserLot: currentActiveSession?.lotId === lot.id,
+    currentUserSpotId: currentActiveSession?.lotId === lot.id ? currentActiveSession.spotId : null,
+    hasReservations: counts.reserved > 0,
   };
 }
 
@@ -376,7 +485,9 @@ function createReviewTicket({
 
 export function AppDataProvider({ children }) {
   const { currentUser } = useAuth();
-  const [state, setState] = useState(() => readStorage(STORE_KEY, createInitialAppState()));
+  const [state, setState] = useState(() =>
+    normalizeState(readStorage(STORE_KEY, createInitialAppState())),
+  );
   const channelRef = useRef(null);
   const skipInitialSync = useRef(true);
 
@@ -405,7 +516,7 @@ export function AppDataProvider({ children }) {
         return;
       }
 
-      setState(readStorage(STORE_KEY, createInitialAppState()));
+      setState(normalizeState(readStorage(STORE_KEY, createInitialAppState())));
     }
 
     window.addEventListener("storage", handleStorage);
@@ -430,7 +541,7 @@ export function AppDataProvider({ children }) {
     let resultPayload = null;
 
     setState((current) => {
-      const next = cloneState(current);
+      const next = normalizeState(readStorage(STORE_KEY, current));
       resultPayload = mutator(next) ?? null;
       return next;
     });
@@ -448,23 +559,48 @@ export function AppDataProvider({ children }) {
       ? currentReservation
       : null;
 
-  const globalActiveReservation = useMemo(() => {
-    const reservation = decorateReservation(state.activeReservation);
-    return reservation?.effectiveStatus === "active" ? reservation : null;
-  }, [state.activeReservation]);
+  const activeReservations = useMemo(
+    () =>
+      getReservations(state)
+        .map((reservation) => decorateReservationWithState(state, reservation))
+        .filter((reservation) => reservation.effectiveStatus === "active")
+        .sort(compareReservations),
+    [state],
+  );
+
+  const reservationsBySpotId = useMemo(
+    () =>
+      Object.fromEntries(
+        activeReservations.map((reservation) => [reservation.spotId, reservation]),
+      ),
+    [activeReservations],
+  );
+
+  const currentActiveSession = useMemo(
+    () =>
+      currentUser
+        ? state.activeSessions.find(
+            (session) =>
+              session.userId === currentUser.id &&
+              session.status === "In parking lot",
+          ) ?? null
+        : null,
+    [currentUser, state.activeSessions],
+  );
 
   const parkingLotsById = useMemo(() => {
     const lots = parkingLots.map((lot) =>
       summarizeLot(
         lot,
         state.spotsByLot[lot.id] ?? [],
-        globalActiveReservation,
+        reservationsBySpotId,
         state.lotOverrides[lot.id],
+        currentActiveSession,
       ),
     );
 
     return Object.fromEntries(lots.map((lot) => [lot.id, lot]));
-  }, [globalActiveReservation, state.lotOverrides, state.spotsByLot]);
+  }, [currentActiveSession, reservationsBySpotId, state.lotOverrides, state.spotsByLot]);
 
   const parkingLotList = useMemo(
     () => parkingLots.map((lot) => parkingLotsById[lot.id]),
@@ -523,6 +659,7 @@ export function AppDataProvider({ children }) {
   const value = useMemo(
     () => ({
       activeReservation,
+      reservations: activeReservations,
       activeSessions: state.activeSessions,
       auditLogs: state.auditLogs,
       barrierStates: state.barrierStates,
@@ -543,15 +680,44 @@ export function AppDataProvider({ children }) {
       technicalIssues: state.technicalIssues,
       totalSystemStats,
       userBilling: state.userBilling,
+      currentActiveSession,
       currentReservation,
-      globalActiveReservation,
       getCardById: (cardId) => memberCardsById[cardId?.trim()] ?? null,
       getReservationByUserId: (userId) => getReservationForUser(state, userId),
+      getReservationBySpotId: (spotId) => reservationsBySpotId[spotId] ?? null,
       getSpotsForLot: (lotId) =>
-        (state.spotsByLot[lotId] ?? []).map((spot) => ({
-          ...spot,
-          status: getComputedSpotStatus(spot, globalActiveReservation),
-        })),
+        (state.spotsByLot[lotId] ?? []).map((spot) => {
+          const reservation = reservationsBySpotId[spot.id] ?? null;
+          const occupant = spot.occupant ?? null;
+          const status = getComputedSpotStatus(spot, reservation);
+          const isCurrentUserVehicle =
+            status === "occupied" &&
+            occupant?.userId &&
+            occupant.userId === currentUser?.id;
+
+          return {
+            ...spot,
+            status,
+            reservation,
+            reservedByUserId: reservation?.userId ?? null,
+            reservedByUserName: reservation?.userName ?? null,
+            occupiedByUserId: occupant?.userId ?? null,
+            occupiedByUserName: occupant?.name ?? null,
+            occupiedByRole: occupant?.role ?? null,
+            vehiclePlate: occupant?.vehiclePlate ?? null,
+            sessionId: occupant?.sessionId ?? null,
+            source:
+              reservation && status === "reserved"
+                ? "reservation"
+                : occupant?.source ?? spot.override?.status ?? null,
+            overridden: Boolean(spot.override),
+            isCurrentUserVehicle,
+            isCurrentUserReservation:
+              Boolean(currentUser?.id) && reservation?.userId === currentUser.id,
+            isReservedForAnotherUser:
+              Boolean(reservation?.userId) && reservation.userId !== currentUser?.id,
+          };
+        }),
       getVisibleHistory: () => {
         if (!currentUser) {
           return [];
@@ -598,32 +764,60 @@ export function AppDataProvider({ children }) {
         if (!canUseLotId(currentUser.role, lotId)) {
           return { ok: false, type: "denied" };
         }
-
-        const liveSpot = findSpot(state, lotId, spot.id);
-
-        if (!liveSpot || liveSpot.status !== "available") {
-          return { ok: false, type: "blocked" };
-        }
-
-        if (activeReservation && activeReservation.spotId !== spot.id) {
-          return { ok: false, type: "limit" };
-        }
-
-        const reservation = {
-          userId: currentUser.id,
-          userName: currentUser.name,
-          role: currentUser.role,
-          lotId,
-          lotName: parkingLotsById[lotId]?.name ?? lotId,
-          spotId: spot.id,
-          spotLabel: spot.label,
-          reservedAt: new Date().toISOString(),
-          expiresAt: new Date(Date.now() + RESERVATION_WINDOW_MINUTES * 60 * 1000).toISOString(),
-          status: "active",
-        };
+        const timestamp = new Date().toISOString();
+        let response = { ok: false, type: "blocked" };
 
         mutateState((draft) => {
-          draft.activeReservation = reservation;
+          const liveSpot = findSpot(draft, lotId, spot.id);
+          const existingReservation = getReservationForUser(draft, currentUser.id, timestamp);
+          const activeReservationForUser =
+            existingReservation?.effectiveStatus === "active"
+              ? existingReservation
+              : null;
+          const winningReservation = getWinningReservationForSpot(draft, spot.id, timestamp);
+          const liveSpotStatus = getComputedSpotStatus(liveSpot ?? { status: "unavailable" }, winningReservation);
+
+          if (!liveSpot || liveSpotStatus !== "available") {
+            response = { ok: false, type: "blocked", reservation: winningReservation };
+            return;
+          }
+
+          if (activeReservationForUser && activeReservationForUser.spotId !== spot.id) {
+            response = { ok: false, type: "limit", reservation: activeReservationForUser };
+            return;
+          }
+
+          if (
+            winningReservation &&
+            winningReservation.userId !== currentUser.id
+          ) {
+            response = { ok: false, type: "blocked", reservation: winningReservation };
+            return;
+          }
+
+          const reservation = {
+            id: activeReservationForUser?.id ?? createId("RSV"),
+            userId: currentUser.id,
+            userName: currentUser.name,
+            role: currentUser.role,
+            lotId,
+            lotName: parkingLotsById[lotId]?.name ?? lotId,
+            spotId: spot.id,
+            spotLabel: spot.label,
+            createdAt: activeReservationForUser?.createdAt ?? timestamp,
+            reservedAt: activeReservationForUser?.reservedAt ?? timestamp,
+            priority: activeReservationForUser?.priority ?? getReservationSortValue({ createdAt: timestamp }),
+            expiresAt: new Date(Date.now() + RESERVATION_WINDOW_MINUTES * 60 * 1000).toISOString(),
+            expirationAt: new Date(Date.now() + RESERVATION_WINDOW_MINUTES * 60 * 1000).toISOString(),
+            status: "active",
+            lockOwner: activeReservationForUser?.lockOwner ?? currentUser.id,
+          };
+
+          draft.reservations = [
+            ...getReservations(draft).filter((item) => item.id !== reservation.id && item.userId !== currentUser.id),
+            reservation,
+          ].sort(compareReservations);
+
           draft.auditLogs.unshift({
             id: createId("AUD"),
             user: currentUser.name,
@@ -632,32 +826,47 @@ export function AppDataProvider({ children }) {
             targetLot: parkingLotsById[lotId]?.name ?? lotId,
             spot: spot.label,
             result: "Reservation active",
-            timestamp: reservation.reservedAt,
+            timestamp,
           });
+
+          response = { ok: true, reservation };
         });
 
-        return { ok: true, reservation };
+        return response;
       },
       cancelReservation: (spotId) =>
         mutateState((draft) => {
-          if (draft.activeReservation?.spotId === spotId) {
-            const cancelledAt = new Date().toISOString();
-            draft.auditLogs.unshift({
-              id: createId("AUD"),
-              user: currentUser?.name ?? "System",
-              role: getRoleLabel(currentUser?.role ?? "system"),
-              action: "Reservation cancelled",
-              targetLot: draft.activeReservation.lotName,
-              spot: draft.activeReservation.spotLabel,
-              result: "Released",
-              timestamp: cancelledAt,
-            });
-            draft.activeReservation = {
-              ...draft.activeReservation,
-              status: "cancelled",
-              cancelledAt,
-            };
+          const reservation = getReservations(draft).find(
+            (item) =>
+              item.userId === currentUser?.id &&
+              item.spotId === spotId &&
+              getReservationStatus(item) === "active",
+          );
+
+          if (!reservation) {
+            return;
           }
+
+          const cancelledAt = new Date().toISOString();
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser?.name ?? "System",
+            role: getRoleLabel(currentUser?.role ?? "system"),
+            action: "Reservation cancelled",
+            targetLot: reservation.lotName,
+            spot: reservation.spotLabel,
+            result: "Released",
+            timestamp: cancelledAt,
+          });
+          draft.reservations = getReservations(draft).map((item) =>
+            item.id === reservation.id
+              ? {
+                  ...item,
+                  status: "cancelled",
+                  cancelledAt,
+                }
+              : item,
+          );
         }),
       refreshLotSpots: (lotId) =>
         mutateState((draft) => {
@@ -666,11 +875,13 @@ export function AppDataProvider({ children }) {
           draft.lastUpdated[lotId] = new Date().toISOString();
 
           draft.spotsByLot[lotId] = draft.spotsByLot[lotId].map((spot) => {
+            const winningReservation = getWinningReservationForSpot(draft, spot.id);
             const canRandomize =
               !spot.fixed &&
               !spot.override &&
               !spot.sensorFault &&
               !spot.reviewLock &&
+              !winningReservation &&
               (!spot.occupant || ["seed occupancy", "sensor refresh"].includes(spot.occupant.source));
 
             if (!canRandomize) {
@@ -786,14 +997,18 @@ export function AppDataProvider({ children }) {
 
           mutateState((draft) => {
             draft.technicalIssues.unshift(ticket);
-            if (draft.activeReservation?.userId === card.userId) {
-              draft.activeReservation = {
-                ...draft.activeReservation,
-                status: "conflicted",
-                invalidReason: reason,
-                invalidatedAt: timestamp,
-              };
-            }
+            draft.reservations = getReservations(draft).map((item) =>
+              item.userId === card.userId &&
+              item.spotId === reservation.spotId &&
+              getReservationStatus(item, timestamp) === "active"
+                ? {
+                    ...item,
+                    status: "conflicted",
+                    invalidReason: reason,
+                    invalidatedAt: timestamp,
+                  }
+                : item,
+            );
             draft.auditLogs.unshift({
               id: createId("AUD"),
               user: card.name,
@@ -819,11 +1034,11 @@ export function AppDataProvider({ children }) {
           };
         }
 
+        const selectedSpotReservation =
+          spotId ? getWinningReservationForSpot(state, spotId, timestamp) : null;
         const reservedSpotForOtherUser =
-          state.activeReservation &&
-          state.activeReservation.userId !== card.userId &&
-          getReservationStatus(state.activeReservation, timestamp) === "active" &&
-          state.activeReservation.spotId === spotId;
+          selectedSpotReservation &&
+          selectedSpotReservation.userId !== card.userId;
 
         if (reservedSpotForOtherUser) {
           return { ok: false, type: "reserved_for_other" };
@@ -838,20 +1053,36 @@ export function AppDataProvider({ children }) {
           manuallySelectedSpot ||
           (state.spotsByLot[lotId] ?? []).find(
             (spot) =>
-              spot.status === "available" &&
-              !(
-                state.activeReservation &&
-                getReservationStatus(state.activeReservation, timestamp) === "active" &&
-                state.activeReservation.userId !== card.userId &&
-                state.activeReservation.spotId === spot.id
-              ),
+              getComputedSpotStatus(spot, getWinningReservationForSpot(state, spot.id, timestamp)) ===
+                "available",
           );
 
         if (!selectedSpot) {
           return { ok: false, type: "full" };
         }
 
-        if (selectedSpot.sensorFault || selectedSpot.override?.status === "unavailable") {
+        const selectedSpotWinningReservation = getWinningReservationForSpot(
+          state,
+          selectedSpot.id,
+          timestamp,
+        );
+        const selectedSpotComputedStatus = getComputedSpotStatus(
+          selectedSpot,
+          selectedSpotWinningReservation,
+        );
+
+        if (
+          selectedSpotWinningReservation &&
+          selectedSpotWinningReservation.userId !== card.userId
+        ) {
+          return { ok: false, type: "reserved_for_other" };
+        }
+
+        if (
+          selectedSpot.sensorFault ||
+          selectedSpot.override?.status === "unavailable" ||
+          selectedSpotComputedStatus !== "available"
+        ) {
           return { ok: false, type: "blocked" };
         }
 
@@ -900,14 +1131,16 @@ export function AppDataProvider({ children }) {
           draft.activeSessions.unshift(session);
           draft.barrierStates[gateId] = { gateId, status: "open" };
           draft.lastUpdated[lotId] = timestamp;
-          if (draft.activeReservation?.userId === card.userId) {
-            draft.activeReservation = {
-              ...draft.activeReservation,
-              status: "consumed",
-              consumedAt: timestamp,
-              sessionId: session.sessionId,
-            };
-          }
+          draft.reservations = getReservations(draft).map((item) =>
+            item.userId === card.userId && item.spotId === selectedSpot.id
+              ? {
+                  ...item,
+                  status: "consumed",
+                  consumedAt: timestamp,
+                  sessionId: session.sessionId,
+                }
+              : item,
+          );
           draft.auditLogs.unshift({
             id: createId("AUD"),
             user: card.name,
@@ -1203,7 +1436,7 @@ export function AppDataProvider({ children }) {
         };
       },
       issueGuestTicket: ({ visitorName, vehiclePlate, ticketType, lotId, gateId, issuedAt, guestId }) => {
-        if (currentUser?.role !== "admin") {
+        if (!["guest", "admin"].includes(currentUser?.role)) {
           return { ok: false, type: "forbidden" };
         }
 
@@ -1214,16 +1447,40 @@ export function AppDataProvider({ children }) {
           return { ok: false, type: "denied" };
         }
 
+        const lotOverride = state.lotOverrides[lotId];
+        if (lotOverride?.status === "unavailable" || lotOverride?.status === "pending") {
+          return { ok: false, type: "lot_blocked" };
+        }
+
         if (!vehiclePlate?.trim()) {
           return { ok: false, type: "vehicle_required" };
         }
 
-        const spot = (state.spotsByLot[lotId] ?? []).find((item) => item.status === "available");
+        const existingSession = state.activeSessions.find(
+          (session) =>
+            session.role === "guest" &&
+            session.status === "In parking lot" &&
+            (
+              (currentUser?.role === "guest" && session.userId === currentUser.id) ||
+              session.vehiclePlate === vehiclePlate.trim().toUpperCase()
+            ),
+        );
+
+        if (existingSession) {
+          return { ok: false, type: "already_checked_in", session: existingSession };
+        }
+
+        const spot = (state.spotsByLot[lotId] ?? []).find(
+          (item) =>
+            getComputedSpotStatus(item, getWinningReservationForSpot(state, item.id, timestamp)) ===
+            "available",
+        );
         if (!spot) {
           return { ok: false, type: "full" };
         }
 
         const guestProfile =
+          (currentUser?.role === "guest" ? currentUser : null) ??
           mockUsersByRole.guest.find((user) => user.id === guestId) ??
           mockUsersByRole.guest.find((user) => user.vehiclePlate === vehiclePlate.trim().toUpperCase()) ??
           {
@@ -1243,12 +1500,22 @@ export function AppDataProvider({ children }) {
           guestId: guestProfile.id,
           guestName: guestProfile.name,
           vehiclePlate: vehiclePlate.trim().toUpperCase(),
-          issuedBy: currentUser.name,
+          issuedBy: currentUser.role === "guest" ? "Self-service kiosk" : currentUser.name,
           issuedAt: timestamp,
           status: "Active",
           printedAt: null,
           printCount: 0,
+          printableData: {
+            serial: `GT-${Date.now().toString().slice(-6)}`,
+            vehiclePlate: vehiclePlate.trim().toUpperCase(),
+            lotId,
+            spotId: spot.id,
+            spotLabel: spot.label,
+            issuedAt: timestamp,
+          },
         };
+
+        ticket.printableData.serial = ticket.serial;
 
         const session = {
           id: createId("SES"),
@@ -1299,7 +1566,7 @@ export function AppDataProvider({ children }) {
           draft.auditLogs.unshift({
             id: createId("AUD"),
             user: currentUser.name,
-            role: "Admin",
+            role: getRoleLabel(currentUser.role),
             action: "Guest entry created",
             targetLot: lot.name,
             spot: spot.label,
@@ -1564,12 +1831,11 @@ export function AppDataProvider({ children }) {
         mutateState((draft) => {
           const spot = findSpot(draft, lotId, spotId);
           const activeSession = draft.activeSessions.find((session) => session.spotId === spotId);
-          const activeReservationForSpot =
-            draft.activeReservation &&
-            draft.activeReservation.spotId === spotId &&
-            getReservationStatus(draft.activeReservation, timestamp) === "active"
-              ? draft.activeReservation
-              : null;
+          const activeReservationForSpot = getWinningReservationForSpot(
+            draft,
+            spotId,
+            timestamp,
+          );
           spot.override = {
             status: newStatus,
             previousStatus: spot.status,
@@ -1609,12 +1875,16 @@ export function AppDataProvider({ children }) {
           }
 
           if (activeReservationForSpot && newStatus !== "available") {
-            draft.activeReservation = {
-              ...draft.activeReservation,
-              status: "conflicted",
-              invalidReason: `Reserved spot overridden to ${newStatus}`,
-              invalidatedAt: timestamp,
-            };
+            draft.reservations = getReservations(draft).map((item) =>
+              item.id === activeReservationForSpot.id
+                ? {
+                    ...item,
+                    status: "conflicted",
+                    invalidReason: `Reserved spot overridden to ${newStatus}`,
+                    invalidatedAt: timestamp,
+                  }
+                : item,
+            );
           }
 
           overrideSummary = { ...spot.override };
@@ -1666,18 +1936,17 @@ export function AppDataProvider({ children }) {
                 }
               : session,
           );
-          if (
-            draft.activeReservation &&
-            draft.activeReservation.lotId === lotId &&
-            getReservationStatus(draft.activeReservation, timestamp) === "active" &&
-            newStatus !== "available"
-          ) {
-            draft.activeReservation = {
-              ...draft.activeReservation,
-              status: "conflicted",
-              invalidReason: `Reserved lot overridden to ${newStatus}`,
-              invalidatedAt: timestamp,
-            };
+          if (newStatus !== "available") {
+            draft.reservations = getReservations(draft).map((item) =>
+              item.lotId === lotId && getReservationStatus(item, timestamp) === "active"
+                ? {
+                    ...item,
+                    status: "conflicted",
+                    invalidReason: `Reserved lot overridden to ${newStatus}`,
+                    invalidatedAt: timestamp,
+                  }
+                : item,
+            );
           }
           draft.lastUpdated[lotId] = timestamp;
           draft.auditLogs.unshift({
@@ -1970,13 +2239,16 @@ export function AppDataProvider({ children }) {
     }),
     [
       activeReservation,
+      activeReservations,
       currentGuest,
+      currentActiveSession,
       currentReservation,
       currentUser,
       memberCards,
       memberCardsById,
       parkingLotList,
       parkingLotsById,
+      reservationsBySpotId,
       sensorIssues,
       state,
       totalSystemStats,
