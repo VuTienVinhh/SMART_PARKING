@@ -10,7 +10,7 @@ import { parkingLots } from "../data/mockData";
 import {
   createInitialAppState,
   feeRules,
-  mockUsersByRole,
+  getDatacoreUserSource,
 } from "../data/appSeed";
 import {
   diffMinutes,
@@ -87,12 +87,15 @@ function canUseLotId(role, lotId) {
 
 function buildFeeBreakdown({
   role,
+  pricingRole = role,
+  pricingLabel,
   entryTime,
   exitTime,
   lostTicket = false,
   manualAmount,
   technicalAdjustment = 0,
 }) {
+  const effectiveRole = pricingRole ?? role;
   const durationMinutes = diffMinutes(entryTime, exitTime);
   const duration = formatDurationFromMinutes(durationMinutes);
   const blocks = Math.max(1, Math.ceil(durationMinutes / 60));
@@ -111,7 +114,7 @@ function buildFeeBreakdown({
       label: "Manual handling charge",
       amount: Number(manualAmount),
     });
-  } else if (role === "guest") {
+  } else if (effectiveRole === "guest") {
     baseFee = blocks * feeRules.guest.baseHour;
     formula = "Guest hourly";
     lineItems.push({
@@ -119,7 +122,7 @@ function buildFeeBreakdown({
       label: `Guest parking (${blocks} hour block${blocks > 1 ? "s" : ""})`,
       amount: baseFee,
     });
-  } else if (role === "staff") {
+  } else if (effectiveRole === "staff") {
     baseFee = blocks * feeRules.staff.baseHour;
     formula = "Staff hourly";
     lineItems.push({
@@ -127,7 +130,7 @@ function buildFeeBreakdown({
       label: `Staff parking (${blocks} hour block${blocks > 1 ? "s" : ""})`,
       amount: baseFee,
     });
-  } else if (role === "admin") {
+  } else if (effectiveRole === "admin") {
     formula = "Admin internal";
     lineItems.push({
       category: "base",
@@ -185,6 +188,8 @@ function buildFeeBreakdown({
     adjustmentFee,
     total,
     formula,
+    pricingRole: effectiveRole,
+    pricingMode: pricingLabel ?? `${getRoleLabel(effectiveRole)} pricing`,
     paymentStatus,
   };
 }
@@ -430,6 +435,223 @@ function summarizeSystem(parkingLotList) {
   );
 }
 
+function normalizeDirectoryUser(user) {
+  return {
+    ...user,
+    isActive: user.isActive !== false,
+    localOnly: Boolean(user.localOnly),
+    source: user.source ?? "HCMUT_DATACORE",
+    allowedLots:
+      user.allowedLots ??
+      (user.role === "student"
+        ? ["p1", "p3"]
+        : user.role === "staff" || user.role === "admin"
+          ? ["p1", "p2", "p3"]
+          : ["p1", "p3"]),
+  };
+}
+
+function getAllowedLotsForRole(role) {
+  if (role === "staff" || role === "admin") {
+    return ["p1", "p2", "p3"];
+  }
+
+  if (role === "student" || role === "guest") {
+    return ["p1", "p3"];
+  }
+
+  return [];
+}
+
+function applyRoleToUser(user, nextRole) {
+  return {
+    ...user,
+    role: nextRole,
+    allowedLots: getAllowedLotsForRole(nextRole),
+    cardId:
+      nextRole === "guest"
+        ? null
+        : user.cardId ?? `CARD-${(user.code ?? user.id).toUpperCase()}`,
+  };
+}
+
+function getDirectoryUsers(state) {
+  const snapshot = Array.isArray(state.userDirectory) ? state.userDirectory : getDatacoreUserSource();
+  return snapshot.map(normalizeDirectoryUser);
+}
+
+function compareDirectoryUsers(current, upstream) {
+  const changedFields = [
+    "name",
+    "role",
+    "code",
+    "email",
+    "cardId",
+    "vehiclePlate",
+    "isActive",
+  ];
+
+  return changedFields.some((field) => current?.[field] !== upstream?.[field]);
+}
+
+function buildSyncResult({ currentDirectory, upstreamDirectory, timestamp, scenario }) {
+  const upstreamById = Object.fromEntries(upstreamDirectory.map((user) => [user.id, normalizeDirectoryUser(user)]));
+  const nextDirectory = [];
+  let addedCount = 0;
+  let updatedCount = 0;
+  let deactivatedCount = 0;
+
+  upstreamDirectory.forEach((rawUser) => {
+    const upstreamUser = normalizeDirectoryUser(rawUser);
+    const currentUser = currentDirectory.find((user) => user.id === upstreamUser.id);
+
+    if (!currentUser) {
+      addedCount += 1;
+      nextDirectory.push({
+        ...upstreamUser,
+        syncedAt: timestamp,
+      });
+      return;
+    }
+
+    if (compareDirectoryUsers(currentUser, upstreamUser) || currentUser.localOnly) {
+      updatedCount += 1;
+    }
+
+    nextDirectory.push({
+      ...currentUser,
+      ...upstreamUser,
+      isActive: upstreamUser.isActive,
+      localOnly: false,
+      syncedAt: timestamp,
+      deactivatedAt: "",
+      deactivatedReason: "",
+    });
+  });
+
+  currentDirectory.forEach((currentUser) => {
+    if (upstreamById[currentUser.id]) {
+      return;
+    }
+
+    if (currentUser.isActive !== false) {
+      deactivatedCount += 1;
+    }
+
+    nextDirectory.push({
+      ...currentUser,
+      isActive: false,
+      localOnly: Boolean(currentUser.localOnly),
+      source: currentUser.source ?? "LOCAL_CACHE",
+      syncedAt: timestamp,
+      deactivatedAt: timestamp,
+      deactivatedReason: `Not present in ${scenario === "live" ? "HCMUT_DATACORE" : "sync source"}`,
+    });
+  });
+
+  return {
+    nextDirectory,
+    addedCount,
+    updatedCount,
+    deactivatedCount,
+  };
+}
+
+function buildCsv(rows) {
+  return rows
+    .map((row) =>
+      row
+        .map((value) => {
+          const stringValue = value == null ? "" : String(value);
+          const escaped = stringValue.replace(/"/g, "\"\"");
+          return /[",\n]/.test(escaped) ? `"${escaped}"` : escaped;
+        })
+        .join(","),
+    )
+    .join("\n");
+}
+
+function buildRevenueTransactions(historyRecords, payments, parkingLotsById) {
+  const paymentsBySessionId = payments.reduce((map, payment) => {
+    if (!payment.sessionId) {
+      return map;
+    }
+
+    map[payment.sessionId] = payment;
+    return map;
+  }, {});
+
+  return historyRecords.map((record) => {
+    const matchedPayment = paymentsBySessionId[record.sessionId] ?? null;
+    const isGuest = record.role === "guest";
+    const paymentSource = isGuest ? "Guest Exit" : "Member Billing";
+    const paymentMethod =
+      matchedPayment?.method ??
+      (record.paymentStatus === "Pending"
+        ? "Pending billing"
+        : record.paymentStatus === "Paid"
+          ? isGuest
+            ? "Exit counter"
+            : "Billing"
+          : "Manual review");
+
+    return {
+      id: matchedPayment?.id ?? record.sessionId,
+      sessionId: record.sessionId,
+      createdAt: matchedPayment?.createdAt ?? record.exitTime ?? record.entryTime,
+      role: record.role,
+      userId: record.userId,
+      userName: record.userName,
+      lotId: record.lotId,
+      lotName: parkingLotsById[record.lotId]?.name ?? record.lotId,
+      amount: record.finalTotal ?? record.fee ?? 0,
+      paymentStatus: matchedPayment?.status ?? record.paymentStatus ?? "Pending",
+      paymentSource,
+      paymentMethod,
+      vehiclePlate: record.vehiclePlate ?? matchedPayment?.vehiclePlate ?? "",
+      duration: record.duration ?? "-",
+      formula: record.feeFormula ?? matchedPayment?.formula ?? "-",
+      baseFee: record.baseFee ?? matchedPayment?.baseFee ?? 0,
+      extraFee: record.extraFee ?? matchedPayment?.extraFee ?? 0,
+      penaltyFee: record.penaltyFee ?? matchedPayment?.penaltyFee ?? 0,
+      adjustmentFee: record.adjustmentFee ?? matchedPayment?.adjustmentFee ?? 0,
+      verifiedMemberName:
+        matchedPayment?.verifiedMember?.name ?? record.verifiedMemberName ?? "",
+      pricingMode:
+        matchedPayment?.pricingMode ?? record.pricingMode ?? (isGuest ? "Guest pricing" : `${getRoleLabel(record.role)} pricing`),
+    };
+  });
+}
+
+function findVerifiableMember(directory, { query, method }) {
+  const normalizedQuery = query?.trim().toLowerCase();
+  if (!normalizedQuery) {
+    return null;
+  }
+
+  const candidates = directory.filter(
+    (user) =>
+      user.isActive !== false &&
+      ["student", "staff"].includes(user.role),
+  );
+
+  if (method === "member_code") {
+    return candidates.find((user) => user.code?.toLowerCase() === normalizedQuery) ?? null;
+  }
+
+  if (method === "card_id") {
+    return candidates.find((user) => user.cardId?.toLowerCase() === normalizedQuery) ?? null;
+  }
+
+  if (method === "email") {
+    return candidates.find((user) => user.email?.toLowerCase() === normalizedQuery) ?? null;
+  }
+
+  return (
+    candidates.find((user) => user.name?.toLowerCase().includes(normalizedQuery)) ?? null
+  );
+}
+
 function createSafetyHoldOccupant(spot, timestamp) {
   return {
     name: "Sensor safety hold",
@@ -612,9 +834,19 @@ export function AppDataProvider({ children }) {
     [parkingLotList],
   );
 
+  const userDirectory = useMemo(
+    () => getDirectoryUsers(state),
+    [state],
+  );
+
+  const activeDirectoryUsers = useMemo(
+    () => userDirectory.filter((user) => user.isActive !== false),
+    [userDirectory],
+  );
+
   const memberCards = useMemo(
     () =>
-      [...mockUsersByRole.student, ...mockUsersByRole.staff, ...mockUsersByRole.admin]
+      activeDirectoryUsers
         .filter((user) => user.cardId)
         .map((user) => ({
           id: `card-${user.id}`,
@@ -626,7 +858,7 @@ export function AppDataProvider({ children }) {
           allowedLots: user.allowedLots,
           status: "Active",
         })),
-    [],
+    [activeDirectoryUsers],
   );
 
   const memberCardsById = useMemo(
@@ -654,6 +886,11 @@ export function AppDataProvider({ children }) {
     [parkingLotsById, state.spotsByLot],
   );
 
+  const revenueTransactions = useMemo(
+    () => buildRevenueTransactions(state.historyRecords, state.payments, parkingLotsById),
+    [parkingLotsById, state.historyRecords, state.payments],
+  );
+
   const currentGuest = currentUser?.role === "guest" ? currentUser : null;
 
   const value = useMemo(
@@ -676,13 +913,19 @@ export function AppDataProvider({ children }) {
       parkingLots: parkingLotList,
       parkingLotsById,
       payments: state.payments,
+      revenueTransactions,
       sensorIssues,
       technicalIssues: state.technicalIssues,
       totalSystemStats,
       userBilling: state.userBilling,
+      userDirectory,
+      lastUserSync: state.lastUserSync,
       currentActiveSession,
       currentReservation,
       getCardById: (cardId) => memberCardsById[cardId?.trim()] ?? null,
+      getUserDirectory: () => userDirectory,
+      getRevenueTransactions: () => revenueTransactions,
+      getSyncRuns: () => state.syncRuns ?? [],
       getReservationByUserId: (userId) => getReservationForUser(state, userId),
       getReservationBySpotId: (spotId) => reservationsBySpotId[spotId] ?? null,
       getSpotsForLot: (lotId) =>
@@ -756,6 +999,342 @@ export function AppDataProvider({ children }) {
             item.id === notificationId ? { ...item, isRead: true } : item,
           );
         }),
+      forceUserSync: ({ scenario = "live" } = {}) => {
+        if (currentUser?.role !== "admin") {
+          return { ok: false, type: "forbidden" };
+        }
+
+        const timestamp = new Date().toISOString();
+        let response = { ok: false, type: "failed" };
+
+        mutateState((draft) => {
+          if (scenario === "failure") {
+            const run = {
+              id: createId("SYNC"),
+              status: "failed",
+              scenario,
+              startedAt: timestamp,
+              completedAt: timestamp,
+              addedCount: 0,
+              updatedCount: 0,
+              deactivatedCount: 0,
+              totalUsers: draft.userDirectory?.length ?? 0,
+              summary: "External directory request failed",
+            };
+            draft.syncRuns = [run, ...(draft.syncRuns ?? [])];
+            draft.lastUserSync = {
+              status: "failed",
+              lastSyncAt: timestamp,
+              scenario,
+              addedCount: 0,
+              updatedCount: 0,
+              deactivatedCount: 0,
+              totalUsers: draft.userDirectory?.length ?? 0,
+              summary: run.summary,
+            };
+            draft.auditLogs.unshift({
+              id: createId("AUD"),
+              user: currentUser.name,
+              role: "Admin",
+              action: "User sync failed",
+              targetLot: "User Directory",
+              spot: "",
+              result: "Failed",
+              reason: run.summary,
+              timestamp,
+            });
+            response = { ok: false, type: "failed", run };
+            return;
+          }
+
+          if (scenario === "empty") {
+            const run = {
+              id: createId("SYNC"),
+              status: "empty",
+              scenario,
+              startedAt: timestamp,
+              completedAt: timestamp,
+              addedCount: 0,
+              updatedCount: 0,
+              deactivatedCount: 0,
+              totalUsers: 0,
+              summary: "External directory returned no users",
+            };
+            draft.syncRuns = [run, ...(draft.syncRuns ?? [])];
+            draft.lastUserSync = {
+              status: "empty",
+              lastSyncAt: timestamp,
+              scenario,
+              addedCount: 0,
+              updatedCount: 0,
+              deactivatedCount: 0,
+              totalUsers: 0,
+              summary: run.summary,
+            };
+            draft.auditLogs.unshift({
+              id: createId("AUD"),
+              user: currentUser.name,
+              role: "Admin",
+              action: "User sync completed",
+              targetLot: "User Directory",
+              spot: "",
+              result: "Empty source",
+              timestamp,
+            });
+            response = { ok: true, run };
+            return;
+          }
+
+          const currentDirectory = getDirectoryUsers(draft);
+          const upstreamDirectory = getDatacoreUserSource();
+          const syncResult = buildSyncResult({
+            currentDirectory,
+            upstreamDirectory,
+            timestamp,
+            scenario,
+          });
+
+          draft.userDirectory = syncResult.nextDirectory;
+          const run = {
+            id: createId("SYNC"),
+            status: "completed",
+            scenario,
+            startedAt: timestamp,
+            completedAt: timestamp,
+            addedCount: syncResult.addedCount,
+            updatedCount: syncResult.updatedCount,
+            deactivatedCount: syncResult.deactivatedCount,
+            totalUsers: syncResult.nextDirectory.length,
+            summary: `${syncResult.addedCount} added, ${syncResult.updatedCount} updated, ${syncResult.deactivatedCount} deactivated`,
+          };
+          draft.syncRuns = [run, ...(draft.syncRuns ?? [])];
+          draft.lastUserSync = {
+            status: "completed",
+            lastSyncAt: timestamp,
+            scenario,
+            addedCount: syncResult.addedCount,
+            updatedCount: syncResult.updatedCount,
+            deactivatedCount: syncResult.deactivatedCount,
+            totalUsers: syncResult.nextDirectory.length,
+            summary: run.summary,
+          };
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser.name,
+            role: "Admin",
+            action: "User sync completed",
+            targetLot: "User Directory",
+            spot: "",
+            result: run.summary,
+            timestamp,
+          });
+          response = { ok: true, run };
+        });
+
+        return response;
+      },
+      updateUserRole: (userId, nextRole) => {
+        if (currentUser?.role !== "admin") {
+          return { ok: false, type: "forbidden" };
+        }
+
+        const timestamp = new Date().toISOString();
+        let response = { ok: false, type: "missing" };
+
+        mutateState((draft) => {
+          const directory = getDirectoryUsers(draft);
+          const targetUser = directory.find((user) => user.id === userId);
+          if (!targetUser) {
+            response = { ok: false, type: "missing" };
+            return;
+          }
+
+          if (targetUser.role === nextRole) {
+            response = { ok: false, type: "same" };
+            return;
+          }
+
+          const activeAdmins = directory.filter(
+            (user) => user.role === "admin" && user.isActive !== false,
+          ).length;
+          if (
+            targetUser.id === currentUser.id &&
+            targetUser.role === "admin" &&
+            nextRole !== "admin" &&
+            activeAdmins <= 1
+          ) {
+            response = { ok: false, type: "last_admin" };
+            return;
+          }
+
+          draft.userDirectory = directory.map((user) =>
+            user.id === userId
+              ? {
+                  ...applyRoleToUser(user, nextRole),
+                  syncedAt: timestamp,
+                  source: "LOCAL_OVERRIDE",
+                }
+              : user,
+          );
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser.name,
+            role: "Admin",
+            action: "User role updated",
+            targetLot: "User Directory",
+            spot: "",
+            result: `${targetUser.name}: ${targetUser.role} to ${nextRole}`,
+            timestamp,
+          });
+          response = { ok: true };
+        });
+
+        return response;
+      },
+      bulkUpdateUserRoles: (userIds, nextRole) => {
+        if (currentUser?.role !== "admin") {
+          return { ok: false, type: "forbidden" };
+        }
+
+        const timestamp = new Date().toISOString();
+        let response = { ok: false, type: "missing" };
+
+        mutateState((draft) => {
+          const directory = getDirectoryUsers(draft);
+          const activeAdmins = directory.filter(
+            (user) => user.role === "admin" && user.isActive !== false,
+          ).length;
+          const selectedUsers = directory.filter((user) => userIds.includes(user.id));
+          if (!selectedUsers.length) {
+            response = { ok: false, type: "missing" };
+            return;
+          }
+
+          if (
+            nextRole !== "admin" &&
+            selectedUsers.some(
+              (user) =>
+                user.id === currentUser.id &&
+                user.role === "admin" &&
+                activeAdmins <= 1,
+            )
+          ) {
+            response = { ok: false, type: "last_admin" };
+            return;
+          }
+
+          let updatedCount = 0;
+          draft.userDirectory = directory.map((user) => {
+            if (!userIds.includes(user.id) || user.role === nextRole) {
+              return user;
+            }
+
+            updatedCount += 1;
+            return {
+              ...applyRoleToUser(user, nextRole),
+              syncedAt: timestamp,
+              source: "LOCAL_OVERRIDE",
+            };
+          });
+
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser.name,
+            role: "Admin",
+            action: "Bulk roles updated",
+            targetLot: "User Directory",
+            spot: "",
+            result: `${updatedCount} accounts set to ${nextRole}`,
+            timestamp,
+          });
+          response = { ok: true, updatedCount };
+        });
+
+        return response;
+      },
+      toggleUserActive: (userId, isActive) => {
+        if (currentUser?.role !== "admin") {
+          return { ok: false, type: "forbidden" };
+        }
+
+        const timestamp = new Date().toISOString();
+        let response = { ok: false, type: "missing" };
+
+        mutateState((draft) => {
+          const directory = getDirectoryUsers(draft);
+          const targetUser = directory.find((user) => user.id === userId);
+          if (!targetUser) {
+            response = { ok: false, type: "missing" };
+            return;
+          }
+
+          if (targetUser.isActive === isActive) {
+            response = { ok: false, type: "same" };
+            return;
+          }
+
+          const activeAdmins = directory.filter(
+            (user) => user.role === "admin" && user.isActive !== false,
+          ).length;
+          if (
+            targetUser.id === currentUser.id &&
+            targetUser.role === "admin" &&
+            !isActive &&
+            activeAdmins <= 1
+          ) {
+            response = { ok: false, type: "last_admin" };
+            return;
+          }
+
+          draft.userDirectory = directory.map((user) =>
+            user.id === userId
+              ? {
+                  ...user,
+                  isActive,
+                  syncedAt: timestamp,
+                  source: "LOCAL_OVERRIDE",
+                  deactivatedAt: isActive ? "" : timestamp,
+                  deactivatedReason: isActive ? "" : "Disabled by admin",
+                }
+              : user,
+          );
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser.name,
+            role: "Admin",
+            action: isActive ? "User activated" : "User deactivated",
+            targetLot: "User Directory",
+            spot: "",
+            result: targetUser.name,
+            timestamp,
+          });
+          response = { ok: true };
+        });
+
+        return response;
+      },
+      createCsvExport: ({ filename, rows, auditAction, summary }) => {
+        const timestamp = new Date().toISOString();
+        const csv = buildCsv(rows);
+        mutateState((draft) => {
+          draft.auditLogs.unshift({
+            id: createId("AUD"),
+            user: currentUser?.name ?? "System",
+            role: getRoleLabel(currentUser?.role ?? "system"),
+            action: auditAction,
+            targetLot: "Exports",
+            spot: "",
+            result: summary,
+            timestamp,
+          });
+        });
+
+        return {
+          ok: true,
+          filename,
+          csv,
+        };
+      },
       reserveSpot: ({ lotId, spot }) => {
         if (!currentUser || currentUser.role === "guest" || currentUser.role === "admin") {
           return { ok: false, type: "forbidden" };
@@ -1481,8 +2060,12 @@ export function AppDataProvider({ children }) {
 
         const guestProfile =
           (currentUser?.role === "guest" ? currentUser : null) ??
-          mockUsersByRole.guest.find((user) => user.id === guestId) ??
-          mockUsersByRole.guest.find((user) => user.vehiclePlate === vehiclePlate.trim().toUpperCase()) ??
+          userDirectory.find((user) => user.role === "guest" && user.id === guestId) ??
+          userDirectory.find(
+            (user) =>
+              user.role === "guest" &&
+              user.vehiclePlate === vehiclePlate.trim().toUpperCase(),
+          ) ??
           {
             id: createId("guest"),
             name: visitorName?.trim() || "Guest Visitor",
@@ -1591,6 +2174,9 @@ export function AppDataProvider({ children }) {
         lostTicket = false,
         vehiclePlate,
         manualAmount,
+        verifiedMemberId,
+        verificationMethod,
+        verificationQuery,
       }) => {
         const timestamp = processedAt ?? new Date().toISOString();
         const normalizedSerial = serial?.trim().toLowerCase();
@@ -1625,6 +2211,33 @@ export function AppDataProvider({ children }) {
           return { ok: false, type: "no_session", ticket };
         }
 
+        if (
+          (verifiedMemberId || verificationQuery?.trim()) &&
+          currentUser?.role !== "admin"
+        ) {
+          return { ok: false, type: "forbidden" };
+        }
+
+        const directory = getDirectoryUsers(state);
+        const verifiedMember =
+          verifiedMemberId
+            ? directory.find(
+                (user) =>
+                  user.id === verifiedMemberId &&
+                  user.isActive !== false &&
+                  ["student", "staff"].includes(user.role),
+              ) ?? null
+            : verificationQuery?.trim()
+              ? findVerifiableMember(directory, {
+                  query: verificationQuery,
+                  method: verificationMethod,
+                })
+              : null;
+
+        if ((verifiedMemberId || verificationQuery?.trim()) && !verifiedMember) {
+          return { ok: false, type: "verification_failed" };
+        }
+
         const spot = findSpot(state, session.lotId, session.spotId);
         const autoApproved = Boolean(
           lostTicket &&
@@ -1655,13 +2268,30 @@ export function AppDataProvider({ children }) {
           }
         }
 
+        const pricingRole = verifiedMember?.role ?? "guest";
+        const pricingMode = verifiedMember
+          ? `${getRoleLabel(verifiedMember.role)} pricing`
+          : "Guest pricing";
         const feeBreakdown = buildFeeBreakdown({
           role: "guest",
+          pricingRole,
+          pricingLabel: pricingMode,
           entryTime: session.entryTime,
           exitTime: timestamp,
           lostTicket,
           manualAmount,
         });
+        const verifiedBy =
+          verifiedMember
+            ? {
+                id: verifiedMember.id,
+                name: verifiedMember.name,
+                role: verifiedMember.role,
+                code: verifiedMember.code,
+                email: verifiedMember.email,
+                cardId: verifiedMember.cardId,
+              }
+            : null;
 
         const payment = {
           id: createId("GP"),
@@ -1686,6 +2316,10 @@ export function AppDataProvider({ children }) {
           checkOutTime: timestamp,
           lineItems: feeBreakdown.lineItems,
           formula: feeBreakdown.formula,
+          pricingMode,
+          verifiedMember: verifiedBy,
+          verificationMethod: verifiedBy ? verificationMethod : "",
+          verificationQuery: verifiedBy ? verificationQuery?.trim() ?? "" : "",
           lostTicket,
         };
 
@@ -1722,11 +2356,30 @@ export function AppDataProvider({ children }) {
             fee: feeBreakdown.total,
             feeFormula: feeBreakdown.formula,
             feeLineItems: feeBreakdown.lineItems,
+            pricingMode,
+            verifiedMemberId: verifiedBy?.id ?? null,
+            verifiedMemberName: verifiedBy?.name ?? "",
+            verifiedMemberRole: verifiedBy?.role ?? "",
+            verificationMethod: verifiedBy ? verificationMethod : "",
             vehiclePlate: session.vehiclePlate,
             paymentStatus: "Paid",
           });
           draft.barrierStates["guest-exit"] = { gateId: "guest-exit", status: "open" };
           draft.lastUpdated[session.lotId] = timestamp;
+
+          if (verifiedBy) {
+            draft.auditLogs.unshift({
+              id: createId("AUD"),
+              user: currentUser?.name ?? "System",
+              role: getRoleLabel(currentUser?.role ?? "system"),
+              action: "Guest payment verified",
+              targetLot: parkingLotsById[session.lotId]?.name ?? session.lotId,
+              spot: session.spotLabel,
+              result: `${verifiedBy.name} / ${pricingMode}`,
+              reason: verificationMethod,
+              timestamp,
+            });
+          }
 
           if (nextSpot?.override?.status) {
             nextSpot.status = nextSpot.override.status;
@@ -1749,7 +2402,9 @@ export function AppDataProvider({ children }) {
             action: "Guest payment confirmed",
             targetLot: parkingLotsById[session.lotId]?.name ?? session.lotId,
             spot: session.spotLabel,
-            result: "Barrier open",
+            result: verifiedBy
+              ? `Barrier open / ${pricingMode}`
+              : "Barrier open",
             timestamp,
           });
         });
@@ -2248,6 +2903,7 @@ export function AppDataProvider({ children }) {
       memberCardsById,
       parkingLotList,
       parkingLotsById,
+      revenueTransactions,
       reservationsBySpotId,
       sensorIssues,
       state,

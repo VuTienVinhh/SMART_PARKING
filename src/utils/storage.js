@@ -17,4 +17,9 @@ export function writeStorage(key, value) {
   }
 
   window.localStorage.setItem(key, JSON.stringify(value));
+  window.dispatchEvent(
+    new CustomEvent("codex-storage-update", {
+      detail: { key },
+    }),
+  );
 }

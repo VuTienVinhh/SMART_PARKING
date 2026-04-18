@@ -21,10 +21,13 @@ import { NotFoundPage } from "./pages/NotFoundPage";
 import { NotificationsPage } from "./pages/NotificationsPage";
 import { ParkingHistoryPage } from "./pages/ParkingHistoryPage";
 import { ParkingLotDetailPage } from "./pages/ParkingLotDetailPage";
+import { RevenueReportsPage } from "./pages/RevenueReportsPage";
 import { RestrictedPage } from "./pages/RestrictedPage";
 import { SensorIssuesPage } from "./pages/SensorIssuesPage";
 import { TechnicalIssuesPage } from "./pages/TechnicalIssuesPage";
 import { TicketStatusPage } from "./pages/TicketStatusPage";
+import { UserRolesPage } from "./pages/UserRolesPage";
+import { UserSyncPage } from "./pages/UserSyncPage";
 
 function AdminRoute({ children }) {
   const { currentUser } = useAuth();
@@ -100,6 +103,9 @@ export default function App() {
         <Route path="/sensor-issues" element={<AdminRoute><SensorIssuesPage /></AdminRoute>} />
         <Route path="/gate-exceptions" element={<AdminRoute><GateExceptionsPage /></AdminRoute>} />
         <Route path="/audit-log" element={<AdminRoute><AuditLogPage /></AdminRoute>} />
+        <Route path="/user-sync" element={<AdminRoute><UserSyncPage /></AdminRoute>} />
+        <Route path="/user-roles" element={<AdminRoute><UserRolesPage /></AdminRoute>} />
+        <Route path="/revenue-reports" element={<AdminRoute><RevenueReportsPage /></AdminRoute>} />
         <Route path="/restricted" element={<RestrictedPage />} />
       </Route>
 

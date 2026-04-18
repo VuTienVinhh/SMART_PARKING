@@ -295,6 +295,65 @@ export const mockUsers = {
   admin: mockAdmins[0],
 };
 
+function cloneUserRecord(user, overrides = {}) {
+  return {
+    ...user,
+    isActive: overrides.isActive ?? true,
+    source: overrides.source ?? "HCMUT_DATACORE",
+    syncedAt: overrides.syncedAt ?? null,
+    deactivatedAt: overrides.deactivatedAt ?? null,
+    deactivatedReason: overrides.deactivatedReason ?? "",
+    localOnly: overrides.localOnly ?? false,
+  };
+}
+
+export function getDatacoreUserSource() {
+  return mockUsersList.map((user) => cloneUserRecord(user));
+}
+
+export function createLocalUserDirectorySeed() {
+  const upstream = getDatacoreUserSource();
+  const staleDirectory = upstream
+    .filter((user) => user.id !== "student-10")
+    .map((user) => {
+      if (user.id === "staff-06") {
+        return {
+          ...user,
+          role: "student",
+          allowedLots: ["p1", "p3"],
+          source: "LOCAL_CACHE",
+        };
+      }
+
+      return {
+        ...user,
+        source: "LOCAL_CACHE",
+      };
+    });
+
+  staleDirectory.push(
+    cloneUserRecord(
+      {
+        id: "legacy-guest-archive",
+        name: "Pham Legacy User",
+        role: "guest",
+        code: "LEGACY-01",
+        email: "legacy.user@archive.iotspms.vn",
+        cardId: null,
+        vehiclePlate: "59Z-000.01",
+        allowedLots: ["p1", "p3"],
+        avatarInitials: "PL",
+      },
+      {
+        source: "LOCAL_CACHE",
+        localOnly: true,
+      },
+    ),
+  );
+
+  return staleDirectory;
+}
+
 function buildLabel(prefix, index) {
   return `${prefix}-${String(101 + index).padStart(3, "0")}`;
 }
@@ -823,6 +882,9 @@ export function createInitialAppState() {
     "manual-gate": { gateId: "manual-gate", status: "closed" },
   };
 
+  const initialUserDirectory = createLocalUserDirectorySeed();
+  const initialSyncTime = "2026-04-11T08:30:00+07:00";
+
   return {
     reservations: [],
     barrierStates,
@@ -840,5 +902,30 @@ export function createInitialAppState() {
     activeSessions,
     auditLogs,
     userBilling,
+    userDirectory: initialUserDirectory,
+    syncRuns: [
+      {
+        id: "sync-run-001",
+        status: "completed",
+        scenario: "live",
+        startedAt: initialSyncTime,
+        completedAt: initialSyncTime,
+        addedCount: 0,
+        updatedCount: 0,
+        deactivatedCount: 0,
+        totalUsers: initialUserDirectory.length,
+        summary: "Seed cache loaded",
+      },
+    ],
+    lastUserSync: {
+      status: "stale",
+      lastSyncAt: initialSyncTime,
+      scenario: "live",
+      addedCount: 0,
+      updatedCount: 0,
+      deactivatedCount: 0,
+      totalUsers: initialUserDirectory.length,
+      summary: "Seed cache loaded",
+    },
   };
 }

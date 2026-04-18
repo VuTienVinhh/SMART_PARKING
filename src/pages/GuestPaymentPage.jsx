@@ -15,7 +15,28 @@ function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function estimateGuestFee(session, lostTicket, manualAmount, feeRules) {
+function getPricingRule(role, feeRules) {
+  if (role === "staff") {
+    return {
+      rate: feeRules.staff.baseHour,
+      label: "Staff hourly",
+    };
+  }
+
+  if (role === "student") {
+    return {
+      rate: feeRules.student.baseHour,
+      label: "Student hourly",
+    };
+  }
+
+  return {
+    rate: feeRules.guest.baseHour,
+    label: "Guest hourly",
+  };
+}
+
+function estimateGuestFee(session, lostTicket, manualAmount, feeRules, pricingRole = "guest") {
   if (!session) {
     return 0;
   }
@@ -30,16 +51,24 @@ function estimateGuestFee(session, lostTicket, manualAmount, feeRules) {
 
   const minutes = diffMinutes(session.entryTime, new Date().toISOString());
   const blocks = Math.max(1, Math.ceil(minutes / 60));
-  return blocks * feeRules.guest.baseHour;
+  return blocks * getPricingRule(pricingRole, feeRules).rate;
 }
 
-function buildGuestBreakdown({ session, lostTicket, manualAmount, feeRules }) {
+function buildGuestBreakdown({
+  session,
+  lostTicket,
+  manualAmount,
+  feeRules,
+  pricingRole = "guest",
+  pricingMode = "Guest pricing",
+}) {
   if (!session) {
     return {
       checkOutTime: new Date().toISOString(),
       duration: "-",
       lineItems: [],
       total: 0,
+      formula: pricingMode,
     };
   }
 
@@ -47,21 +76,25 @@ function buildGuestBreakdown({ session, lostTicket, manualAmount, feeRules }) {
   const minutes = diffMinutes(session.entryTime, checkOutTime);
   const blocks = Math.max(1, Math.ceil(minutes / 60));
   const lineItems = [];
+  const pricingRule = getPricingRule(pricingRole, feeRules);
 
   if (Number(manualAmount) > 0) {
     lineItems.push({
+      category: "extra",
       label: "Manual fee",
       amount: Number(manualAmount),
     });
   } else {
     lineItems.push({
-      label: `Guest hourly (${blocks} block${blocks > 1 ? "s" : ""})`,
-      amount: blocks * feeRules.guest.baseHour,
+      category: "base",
+      label: `${pricingRule.label} (${blocks} block${blocks > 1 ? "s" : ""})`,
+      amount: blocks * pricingRule.rate,
     });
   }
 
   if (lostTicket) {
     lineItems.push({
+      category: "penalty",
       label: "Lost ticket penalty",
       amount: feeRules.lostTicketPenalty,
     });
@@ -72,6 +105,10 @@ function buildGuestBreakdown({ session, lostTicket, manualAmount, feeRules }) {
     duration: formatDurationFromMinutes(minutes),
     lineItems,
     total: lineItems.reduce((sum, item) => sum + item.amount, 0),
+    formula:
+      Number(manualAmount) > 0
+        ? `Manual settlement / ${pricingMode}`
+        : `${pricingRule.label} / ${pricingMode}`,
   };
 }
 
@@ -85,6 +122,7 @@ export function GuestPaymentPage() {
     parkingLotsById,
     processGuestPayment,
     setBarrierStatus,
+    userDirectory,
   } = useAppData();
   const { currentUser } = useAuth();
   const location = useLocation();
@@ -101,23 +139,73 @@ export function GuestPaymentPage() {
   const [reviewTicket, setReviewTicket] = useState(null);
   const [queuedLookup, setQueuedLookup] = useState(null);
   const [scanResult, setScanResult] = useState(null);
+  const [verificationEnabled, setVerificationEnabled] = useState(false);
+  const [verificationMethod, setVerificationMethod] = useState("member_code");
+  const [verificationQuery, setVerificationQuery] = useState("");
+  const [selectedVerifiedMemberId, setSelectedVerifiedMemberId] = useState("");
+  const [verificationError, setVerificationError] = useState("");
 
   const gateId = "guest-exit";
   const barrierStatus = barrierStates[gateId]?.status ?? "closed";
   const seededState = location.state ?? null;
+  const canVerifyMember = currentUser?.role === "admin";
+  const verifiedMember =
+    verificationEnabled && selectedVerifiedMemberId
+      ? userDirectory.find((user) => user.id === selectedVerifiedMemberId) ?? null
+      : null;
+  const pricingRole = verifiedMember?.role ?? "guest";
+  const pricingMode = verifiedMember
+    ? `${verifiedMember.role === "staff" ? "Staff" : "Student"} pricing`
+    : "Guest pricing";
+  const memberMatches = useMemo(() => {
+    const normalizedQuery = verificationQuery.trim().toLowerCase();
+    if (!normalizedQuery) {
+      return [];
+    }
+
+    return userDirectory
+      .filter((user) => user.isActive !== false && ["student", "staff"].includes(user.role))
+      .filter((user) => {
+        if (verificationMethod === "member_code") {
+          return user.code?.toLowerCase() === normalizedQuery;
+        }
+
+        if (verificationMethod === "card_id") {
+          return user.cardId?.toLowerCase() === normalizedQuery;
+        }
+
+        if (verificationMethod === "email") {
+          return user.email?.toLowerCase() === normalizedQuery;
+        }
+
+        return user.name?.toLowerCase().includes(normalizedQuery);
+      })
+      .slice(0, 8);
+  }, [userDirectory, verificationMethod, verificationQuery]);
 
   const feePreview = useMemo(
-    () => estimateGuestFee(lookupSession, lostTicket, manualAmount, feeRules),
-    [feeRules, lookupSession, lostTicket, manualAmount],
+    () => estimateGuestFee(lookupSession, lostTicket, manualAmount, feeRules, pricingRole),
+    [feeRules, lookupSession, lostTicket, manualAmount, pricingRole],
   );
   const feeBreakdown = useMemo(
-    () => buildGuestBreakdown({ session: lookupSession, lostTicket, manualAmount, feeRules }),
-    [feeRules, lookupSession, lostTicket, manualAmount],
+    () =>
+      buildGuestBreakdown({
+        session: lookupSession,
+        lostTicket,
+        manualAmount,
+        feeRules,
+        pricingRole,
+        pricingMode,
+      }),
+    [feeRules, lookupSession, lostTicket, manualAmount, pricingMode, pricingRole],
   );
   const activeSession = lookupSession ?? result?.session ?? null;
   const activeBreakdown = result?.breakdown
     ? {
         ...result.breakdown,
+        formula: result.breakdown.pricingMode
+          ? `${result.breakdown.formula} / ${result.breakdown.pricingMode}`
+          : result.breakdown.formula,
         checkOutTime: result.session?.exitTime ?? result.breakdown.checkOutTime,
       }
     : feeBreakdown;
@@ -174,6 +262,7 @@ export function GuestPaymentPage() {
     setSerial(nextSerial);
     setVehiclePlate(nextVehiclePlate);
     setLostTicket(forceLost);
+    setVerificationError("");
     setBarrierStatus(gateId, "closed");
     setStateLabel("Scanning ticket");
     setScanResult({
@@ -239,6 +328,11 @@ export function GuestPaymentPage() {
       return;
     }
 
+    if (verificationEnabled && !selectedVerifiedMemberId) {
+      setVerificationError("Select a verified member before confirming payment.");
+      return;
+    }
+
     setBusy(true);
     const paid = processGuestPayment({
       serial: lookupSession.ticketSerial,
@@ -246,10 +340,24 @@ export function GuestPaymentPage() {
       lostTicket: forceLost,
       vehiclePlate,
       manualAmount,
+      verifiedMemberId: verificationEnabled ? selectedVerifiedMemberId : "",
+      verificationMethod: verificationEnabled ? verificationMethod : "",
+      verificationQuery: verificationEnabled ? verificationQuery : "",
     });
 
     if (!paid.ok) {
-      setStateLabel(paid.type === "review_required" ? "Review required" : "No active session");
+      setStateLabel(
+        paid.type === "review_required"
+          ? "Review required"
+          : paid.type === "verification_failed"
+            ? "Verification failed"
+            : "No active session",
+      );
+      setVerificationError(
+        paid.type === "verification_failed"
+          ? "The verified member could not be confirmed."
+          : "",
+      );
       setReviewTicket(paid.ticket ?? null);
       appendLog("Payment blocked", paid.ticket?.systemReason ?? "Session could not be finalized");
       setBusy(false);
@@ -267,12 +375,15 @@ export function GuestPaymentPage() {
       ...current,
       checkOutTime: paid.session.exitTime,
       duration: paid.session.duration,
-      validationResult: "Payment confirmed and gate opened",
+      validationResult: paid.payment.pricingMode
+        ? `Payment confirmed / ${paid.payment.pricingMode}`
+        : "Payment confirmed and gate opened",
       gateResult: "Barrier open",
     }));
     setResult(paid);
     setReviewTicket(null);
     setLookupSession(null);
+    setVerificationError("");
     setBusy(false);
   }
 
@@ -314,6 +425,14 @@ export function GuestPaymentPage() {
       });
     }
   }, [seededState]);
+
+  useEffect(() => {
+    setVerificationEnabled(false);
+    setVerificationMethod("member_code");
+    setVerificationQuery("");
+    setSelectedVerifiedMemberId("");
+    setVerificationError("");
+  }, [lookupSession?.sessionId]);
 
   return (
     <div className="space-y-6">
@@ -408,6 +527,108 @@ export function GuestPaymentPage() {
               <input type="checkbox" checked={lostTicket} onChange={(event) => setLostTicket(event.target.checked)} />
               Lost ticket
             </label>
+
+            {canVerifyMember && lookupSession ? (
+              <div className="mt-5 rounded-3xl border border-slate-200 bg-slate-50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <p className="text-sm font-semibold text-slate-900">University member verification</p>
+                  <label className="inline-flex items-center gap-2 text-sm text-slate-600">
+                    <input
+                      type="checkbox"
+                      checked={verificationEnabled}
+                      onChange={(event) => {
+                        setVerificationEnabled(event.target.checked);
+                        setVerificationError("");
+                        if (!event.target.checked) {
+                          setVerificationQuery("");
+                          setSelectedVerifiedMemberId("");
+                        }
+                      }}
+                    />
+                    Forgot official ID
+                  </label>
+                </div>
+
+                {verificationEnabled ? (
+                  <div className="mt-4 space-y-4">
+                    <div className="grid gap-3 md:grid-cols-[13rem_minmax(0,1fr)]">
+                      <select
+                        value={verificationMethod}
+                        onChange={(event) => {
+                          setVerificationMethod(event.target.value);
+                          setSelectedVerifiedMemberId("");
+                          setVerificationError("");
+                        }}
+                        className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-400"
+                      >
+                        <option value="member_code">Member code</option>
+                        <option value="card_id">Card ID</option>
+                        <option value="email">Email</option>
+                        <option value="name">Name search</option>
+                      </select>
+                      <input
+                        value={verificationQuery}
+                        onChange={(event) => {
+                          setVerificationQuery(event.target.value);
+                          setSelectedVerifiedMemberId("");
+                          setVerificationError("");
+                        }}
+                        placeholder="Find member"
+                        className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm outline-none focus:border-brand-400"
+                      />
+                    </div>
+
+                    {selectedVerifiedMemberId && verifiedMember ? (
+                      <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+                        Verified: {verifiedMember.name} / {verifiedMember.code} / {pricingMode}
+                      </div>
+                    ) : null}
+
+                    {verificationError ? (
+                      <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                        {verificationError}
+                      </div>
+                    ) : null}
+
+                    {verificationQuery.trim() ? (
+                      memberMatches.length ? (
+                        <div className="space-y-2">
+                          {memberMatches.map((member) => (
+                            <button
+                              key={member.id}
+                              type="button"
+                              onClick={() => {
+                                setSelectedVerifiedMemberId(member.id);
+                                setVerificationError("");
+                              }}
+                              className={`w-full rounded-2xl border px-4 py-3 text-left transition ${
+                                selectedVerifiedMemberId === member.id
+                                  ? "border-emerald-300 bg-emerald-50"
+                                  : "border-slate-200 bg-white hover:border-brand-200"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-3">
+                                <p className="font-semibold text-slate-900">{member.name}</p>
+                                <StatusBadge status={member.role === "staff" ? "limited" : "available"}>
+                                  {member.role === "staff" ? "Staff" : "Student"}
+                                </StatusBadge>
+                              </div>
+                              <p className="mt-2 text-sm text-slate-500">
+                                {member.code} / {member.cardId || "-"} / {member.email}
+                              </p>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-4 py-6 text-center text-sm text-slate-500">
+                          No member matched this lookup.
+                        </div>
+                      )
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             {scanResult ? (
               <div className="mt-5 rounded-3xl border border-slate-200 bg-slate-50 p-4">
@@ -509,6 +730,12 @@ export function GuestPaymentPage() {
                       {formatCurrency(activeBreakdown.total || feePreview)}
                     </p>
                   </div>
+                  <div>
+                    <p className="text-xs uppercase tracking-[0.16em] text-slate-400">Pricing mode</p>
+                    <p className="mt-1 text-sm font-semibold text-slate-900">
+                      {result?.payment?.pricingMode ?? pricingMode}
+                    </p>
+                  </div>
                   {activeSession ? (
                     <div>
                       <p className="text-xs uppercase tracking-[0.16em] text-slate-400">Check-out</p>
@@ -580,6 +807,17 @@ export function GuestPaymentPage() {
                     {result?.session?.duration ?? activeBreakdown.duration}
                   </p>
                 </div>
+                <div className="panel-muted min-w-0 p-4 md:col-span-2">
+                  <p className="text-sm text-slate-500">Pricing mode</p>
+                  <p className="mt-2 break-words text-lg font-semibold text-slate-900">
+                    {result?.payment?.pricingMode ?? pricingMode}
+                  </p>
+                  {result?.payment?.verifiedMember?.name || verifiedMember?.name ? (
+                    <p className="mt-2 text-sm text-slate-500">
+                      Verified member: {result?.payment?.verifiedMember?.name ?? verifiedMember?.name}
+                    </p>
+                  ) : null}
+                </div>
               </div>
             ) : (
               <div className="mt-5 rounded-2xl border border-dashed border-slate-300 bg-slate-50 px-4 py-10 text-center text-sm text-slate-500">
@@ -626,6 +864,9 @@ export function GuestPaymentPage() {
                   <p className="mt-3 text-sm text-slate-500">
                     {payment.method} / {formatCurrency(payment.amount)} / {formatDateTime(payment.createdAt)}
                   </p>
+                  {payment.pricingMode ? (
+                    <p className="mt-2 text-sm text-slate-500">{payment.pricingMode}</p>
+                  ) : null}
                 </div>
               ))}
             </div>

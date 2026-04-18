@@ -1,21 +1,28 @@
 ﻿import { createContext, useContext, useEffect, useMemo, useState } from "react";
-import { mockUsers, mockUsersByRole } from "../data/appSeed";
+import { getDatacoreUserSource } from "../data/appSeed";
 import { readStorage, writeStorage } from "../utils/storage";
 
 const AuthContext = createContext(null);
 
 const SESSION_KEY = "iot-spms-session";
+const STORE_KEY = "iot-spms-app-state-v3";
 
-function prettifyUsername(username) {
-  if (!username) {
-    return "";
+function getDirectorySnapshot() {
+  const appState = readStorage(STORE_KEY, null);
+  return Array.isArray(appState?.userDirectory)
+    ? appState.userDirectory
+    : getDatacoreUserSource();
+}
+
+function matchesIdentity(user, value) {
+  const normalized = value?.trim().toLowerCase();
+  if (!normalized) {
+    return false;
   }
 
-  return username
-    .split(/[.\s_-]+/)
+  return [user.name, user.code, user.cardId, user.email]
     .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+    .some((entry) => entry.toLowerCase() === normalized);
 }
 
 export function AuthProvider({ children }) {
@@ -26,16 +33,54 @@ export function AuthProvider({ children }) {
   }, [currentUser]);
 
   useEffect(() => {
-    function handleStorage(event) {
-      if (event.key !== SESSION_KEY) {
+    function syncSession() {
+      const storedSession = readStorage(SESSION_KEY, null);
+      if (!storedSession?.id) {
+        setCurrentUser(storedSession);
         return;
       }
 
-      setCurrentUser(readStorage(SESSION_KEY, null));
+      const directory = getDirectorySnapshot();
+      const matchedUser = directory.find((user) => user.id === storedSession.id);
+
+      if (!matchedUser || matchedUser.isActive === false) {
+        setCurrentUser(null);
+        return;
+      }
+
+      const nextUser = {
+        ...storedSession,
+        ...matchedUser,
+      };
+
+      setCurrentUser((current) =>
+        JSON.stringify(current) === JSON.stringify(nextUser) ? current : nextUser,
+      );
     }
 
+    function handleStorage(event) {
+      if (![SESSION_KEY, STORE_KEY].includes(event.key)) {
+        return;
+      }
+
+      syncSession();
+    }
+
+    function handleCustomStorage(event) {
+      if (![SESSION_KEY, STORE_KEY].includes(event.detail?.key)) {
+        return;
+      }
+
+      syncSession();
+    }
+
+    syncSession();
     window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
+    window.addEventListener("codex-storage-update", handleCustomStorage);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener("codex-storage-update", handleCustomStorage);
+    };
   }, []);
 
   const value = useMemo(
@@ -53,28 +98,32 @@ export function AuthProvider({ children }) {
           return { ok: false, type: "invalid" };
         }
 
-        const roleUsers = mockUsersByRole[role] ?? mockUsersByRole.student;
+        const directory = getDirectorySnapshot();
         const normalizedUsername = username?.trim().toLowerCase();
         const matchedUser =
-          roleUsers.find((user) =>
-            [user.name, user.code, user.cardId, user.email]
-              .filter(Boolean)
-              .some((value) => value.toLowerCase() === normalizedUsername),
+          directory.find(
+            (user) =>
+              user.role === role &&
+              user.isActive !== false &&
+              matchesIdentity(user, normalizedUsername),
           ) ?? null;
-        const baseUser = matchedUser ?? mockUsers[role] ?? mockUsers.student;
-        const nextUser = {
-          ...baseUser,
-          name: matchedUser ? matchedUser.name : prettifyUsername(username) || baseUser.name,
-          email:
-            matchedUser
-              ? matchedUser.email
-              : role === "guest"
-              ? `${username.toLowerCase()}@guest.iotspms.vn`
-              : `${username.toLowerCase()}@hcmut.edu.vn`,
-        };
 
-        setCurrentUser(nextUser);
-        return { ok: true, user: nextUser };
+        if (
+          directory.some(
+            (user) =>
+              user.role === role &&
+              user.isActive === false &&
+              matchesIdentity(user, normalizedUsername),
+          )
+        ) {
+          return { ok: false, type: "deactivated" };
+        }
+        if (!matchedUser) {
+          return { ok: false, type: "invalid" };
+        }
+
+        setCurrentUser(matchedUser);
+        return { ok: true, user: matchedUser };
       },
       logout: () => setCurrentUser(null),
     }),

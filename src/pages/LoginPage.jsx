@@ -36,6 +36,8 @@ export function LoginPage() {
       setMessage(
         result.type === "service"
           ? "SSO is temporarily unavailable. Try a username without the word 'service'."
+          : result.type === "deactivated"
+            ? "This account is deactivated."
           : "Invalid credentials. Use password hcmut123.",
       );
       return;
@@ -107,7 +109,7 @@ export function LoginPage() {
               </select>
             </label>
 
-            {status === "invalid" ? (
+            {status === "invalid" || status === "deactivated" ? (
               <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
                 <div className="flex items-start gap-3">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
