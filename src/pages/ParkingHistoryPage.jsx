@@ -4,12 +4,14 @@ import { EmptyState } from "../components/EmptyState";
 import { FeeBreakdownCard } from "../components/FeeBreakdownCard";
 import { PageHeader } from "../components/PageHeader";
 import { StatusBadge } from "../components/StatusBadge";
+import { Button } from "../components/Button";
 import { parkingLotsById } from "../data/mockData";
 import { useAppData } from "../context/AppStore";
+import { downloadCsvFile } from "../utils/export";
 import { formatCurrency, formatDate, formatDateTime, formatTime } from "../utils/date";
 
 export function ParkingHistoryPage() {
-  const { getVisibleHistory } = useAppData();
+  const { createCsvExport, getVisibleHistory } = useAppData();
   const location = useLocation();
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
@@ -41,11 +43,71 @@ export function ParkingHistoryPage() {
     }
   }, [filtered, selectedRecord]);
 
+  function handleExportAll() {
+    const exportRows = [
+      [
+        "Session ID",
+        "User",
+        "Role",
+        "Parking Lot",
+        "Spot",
+        "Vehicle Plate",
+        "Check-in",
+        "Check-out",
+        "Duration",
+        "Base Fee",
+        "Extra Fee",
+        "Penalty",
+        "Adjustment",
+        "Final Total",
+        "Payment Status",
+        "Formula",
+        "Pricing Mode",
+        "Verified Member",
+      ],
+      ...filtered.map((record) => [
+        record.sessionId,
+        record.userName,
+        record.role,
+        parkingLotsById[record.lotId]?.name ?? record.lotId,
+        record.spotLabel || record.spotId || "-",
+        record.vehiclePlate || "-",
+        record.entryTime,
+        record.exitTime,
+        record.duration,
+        record.baseFee ?? 0,
+        record.extraFee ?? 0,
+        record.penaltyFee ?? 0,
+        record.adjustmentFee ?? 0,
+        record.finalTotal ?? record.fee ?? 0,
+        record.paymentStatus,
+        record.feeFormula ?? "-",
+        record.pricingMode ?? record.feeFormula ?? "-",
+        record.verifiedMemberName ?? "",
+      ]),
+    ];
+    const result = createCsvExport({
+      filename: `parking-history-${new Date().toISOString().slice(0, 10)}.csv`,
+      rows: exportRows,
+      auditAction: "Parking history exported",
+      summary: `${filtered.length} filtered sessions exported`,
+    });
+
+    if (result.ok) {
+      downloadCsvFile(result.filename, result.csv);
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         eyebrow="Parking History"
         title="Parking history"
+        actions={
+          <Button variant="secondary" onClick={handleExportAll} disabled={!filtered.length}>
+            Export all
+          </Button>
+        }
       />
 
       <div className="surface-card p-6">
@@ -201,6 +263,18 @@ export function ParkingHistoryPage() {
               <div className="panel-muted min-w-0 p-4">
                 <p className="text-sm text-slate-500">Vehicle plate</p>
                 <p className="mt-2 break-words text-lg font-semibold text-slate-900">{selectedRecord.vehiclePlate || "-"}</p>
+              </div>
+              <div className="panel-muted min-w-0 p-4">
+                <p className="text-sm text-slate-500">Pricing mode</p>
+                <p className="mt-2 break-words text-lg font-semibold text-slate-900">
+                  {selectedRecord.pricingMode || selectedRecord.feeFormula || "-"}
+                </p>
+              </div>
+              <div className="panel-muted min-w-0 p-4">
+                <p className="text-sm text-slate-500">Verified member</p>
+                <p className="mt-2 break-words text-lg font-semibold text-slate-900">
+                  {selectedRecord.verifiedMemberName || "-"}
+                </p>
               </div>
               <div className="panel-muted min-w-0 p-4">
                 <p className="text-sm text-slate-500">Check-in</p>

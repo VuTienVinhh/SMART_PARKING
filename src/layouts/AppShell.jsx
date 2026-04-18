@@ -1,5 +1,6 @@
 ﻿import {
   Bell,
+  BarChart3,
   CreditCard,
   DoorClosed,
   FileWarning,
@@ -10,8 +11,10 @@
   ParkingCircle,
   QrCode,
   Radar,
+  RefreshCcw,
   Settings2,
   Ticket,
+  Users,
 } from "lucide-react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -49,6 +52,9 @@ const adminNavItems = [
   { to: "/fee-rules", label: "Fee Rules", icon: CreditCard },
   { to: "/technical-issues", label: "Technical Issues", icon: FileWarning },
   { to: "/sensor-issues", label: "Sensor Issues", icon: Bell },
+  { to: "/user-sync", label: "User Sync", icon: RefreshCcw },
+  { to: "/user-roles", label: "User Roles", icon: Users },
+  { to: "/revenue-reports", label: "Revenue Reports", icon: BarChart3 },
   { to: "/audit-log", label: "Audit Log", icon: History },
 ];
 

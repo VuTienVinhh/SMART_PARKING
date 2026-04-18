@@ -19,6 +19,9 @@ const operationLinks = [
   { to: "/technical-issues", title: "Technical issues" },
   { to: "/sensor-issues", title: "Sensor issues" },
   { to: "/gate-exceptions", title: "Gate exceptions" },
+  { to: "/user-sync", title: "User sync" },
+  { to: "/user-roles", title: "User roles" },
+  { to: "/revenue-reports", title: "Revenue reports" },
   { to: "/audit-log", title: "Audit log" },
 ];
 
@@ -120,7 +123,7 @@ export function AdminDashboardPage() {
         </div>
       </div>
 
-      <div className="grid gap-3 xl:grid-cols-4">
+      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         {operationLinks.map((item) => (
           <Link
             key={item.to}
